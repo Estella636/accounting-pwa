@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>個人記帳與工時試算</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <!-- 開場登入畫面 -->
+  <section id="loginView" class="login-screen">
+    <div class="login-card">
+      <h1>天天記帳・個人版</h1>
+      <p class="muted">Google Sheets + GAS 同步版</p>
+      <form id="loginForm">
+        <label>帳號
+          <input type="text" id="loginUser" required autocomplete="username" placeholder="admin" />
+        </label>
+        <label>密碼
+          <input type="password" id="loginPass" required autocomplete="current-password" placeholder="輸入密碼" />
+        </label>
+        <button type="submit" class="btn primary full">登入</button>
+      </form>
+      <p id="loginError" class="error-text"></p>
+    </div>
+  </section>
+
+  <!-- 主應用程式 -->
+  <div id="appShell" class="app-shell hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <span id="pageTitle" class="page-title">首頁</span>
+        <input type="month" id="monthPicker" class="month-picker" />
+      </div>
+      <div class="topbar-right">
+        <button id="btnSnapshot" class="btn ghost sm" title="儲存本月快照供前期比較">存快照</button>
+        <button id="btnLogout" class="btn ghost sm">登出</button>
+      </div>
+    </header>
+
+    <main id="mainContent" class="main-content">
+      <!-- 首頁 5 大區塊 -->
+      <section id="tab-home" class="tab-view">
+        <div class="card">
+          <div class="card-head">
+            <span>1. 本月收入目標 / 實際</span>
+            <strong id="homeIncomePct">0%</strong>
+          </div>
+          <div class="progress"><div id="homeIncomeBar" class="progress-bar income"></div></div>
+          <div class="metric-row">
+            <span>實際：<strong id="homeIncomeActual">0</strong></span>
+            <span class="muted">目標：<span id="homeIncomeTarget">0</span></span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <span>2. 本月花費預算 / 實際</span>
+            <strong id="homeExpensePct">0%</strong>
+          </div>
+          <div class="progress"><div id="homeExpenseBar" class="progress-bar expense"></div></div>
+          <div class="metric-row">
+            <span>實際：<strong id="homeExpenseActual">0</strong></span>
+            <span class="muted">預算：<span id="homeExpenseBudget">0</span></span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><span>3. 前期比較（vs 上月）</span></div>
+          <div class="grid-3">
+            <div class="mini-box">
+              <small>收入差</small>
+              <strong id="cmpIncome">-</strong>
+            </div>
+            <div class="mini-box">
+              <small>花費差</small>
+              <strong id="cmpExpense">-</strong>
+            </div>
+            <div class="mini-box">
+              <small>淨值差</small>
+              <strong id="cmpNetWorth">-</strong>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <span>4. 8 間銀行個別動態</span>
+            <button id="btnToggleBanks" class="link-btn">展開全部</button>
+          </div>
+          <div id="homeBanksList" class="stack"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <span>5. 所得稅預估（本年度薪資累計）</span>
+            <button id="btnGoCalendar" class="link-btn">工時月曆 →</button>
+          </div>
+          <div id="homeTaxJobs" class="stack"></div>
+          <div class="total-line">
+            <span>年度薪資合計</span>
+            <strong id="homeTaxTotal">0</strong>
+          </div>
+        </div>
+      </section>
+
+      <!-- 明細頁 -->
+      <section id="tab-tx" class="tab-view hidden">
+        <div class="card">
+          <input type="search" id="txSearch" placeholder="搜尋分類、標籤或備註..." />
+        </div>
+        <div id="txList" class="stack"></div>
+      </section>
+
+      <!-- 資產 / 負債 / 投資 / 保險 -->
+      <section id="tab-assets" class="tab-view hidden">
+        <div class="card">
+          <div class="card-head"><span>帳戶總覽（現金 / 儲值卡 / 銀行 / 信用卡）</span></div>
+          <div id="accountsList" class="stack"></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><span>債務對象（A～E，支援拆本息）</span></div>
+          <div id="debtsList" class="stack"></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><span>投資與儲蓄險（含前期快照）</span></div>
+          <div id="investInsList" class="stack"></div>
+        </div>
+      </section>
+
+      <!-- 工作 2 / 工作 3 月曆試算（不列入記帳） -->
+      <section id="tab-work" class="tab-view hidden">
+        <div class="card">
+          <div class="seg-row">
+            <button class="seg-btn active" data-job="JOB2">工作 2（26～25 週期）</button>
+            <button class="seg-btn" data-job="JOB3">工作 3（C9/C10＋加班）</button>
+          </div>
+          <div id="workSummaryBox" class="summary-box"></div>
+        </div>
+        <div class="card">
+          <div class="calendar-weekdays">
+            <span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span>
+          </div>
+          <div id="calendarGrid" class="calendar-grid"></div>
+        </div>
+      </section>
+
+      <!-- 報表頁 -->
+      <section id="tab-report" class="tab-view hidden">
+        <div class="card">
+          <div class="card-head"><span>支出分類排行（本月）</span></div>
+          <div id="reportCategories" class="stack"></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><span>歷史快照（前期比較依據）</span></div>
+          <div id="reportSnapshots" class="stack"></div>
+        </div>
+      </section>
+    </main>
+
+    <!-- 底部 4 鍵 + 中央記帳鍵 -->
+    <nav class="bottom-nav">
+      <button class="nav-btn active" data-tab="home">首頁</button>
+      <button class="nav-btn" data-tab="tx">明細</button>
+      <button class="nav-btn fab" id="btnOpenTxModal">＋</button>
+      <button class="nav-btn" data-tab="assets">資產</button>
+      <button class="nav-btn" data-tab="work">工時</button>
+    </nav>
+  </div>
+
+  <!-- 記帳抽屜 -->
+  <div id="txModal" class="modal hidden">
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <strong>新增紀錄</strong>
+        <button id="btnCloseTxModal" class="btn ghost sm">關閉</button>
+      </div>
+      <form id="txForm" class="stack">
+        <label>類型
+          <select id="txType">
+            <option value="EXPENSE">支出</option>
+            <option value="INCOME">收入</option>
+            <option value="TRANSFER">轉帳／繳卡費</option>
+            <option value="PREPAID_LOG">儲值卡消費（僅紀錄不扣款）</option>
+            <option value="DEBT_REPAY">債務還款（拆本息）</option>
+          </select>
+        </label>
+        <div class="grid-2">
+          <label>日期 <input type="date" id="txDate" required /></label>
+          <label>幣別
+            <select id="txCurrency">
+              <option value="TWD">TWD</option>
+              <option value="USD">USD</option>
+            </select>
+          </label>
+        </div>
+        <div id="normalAmtRow" class="grid-2">
+          <label>金額 <input type="number" step="0.01" id="txAmount" /></label>
+          <label>匯率（USD用）<input type="number" step="0.01" id="txFxRate" value="32.5" /></label>
+        </div>
+        <div id="debtSplitRow" class="grid-2 hidden">
+          <label>本金 <input type="number" step="0.01" id="txPrincipal" value="0" /></label>
+          <label>利息 <input type="number" step="0.01" id="txInterest" value="0" /></label>
+        </div>
+        <div class="grid-2">
+          <label>轉出／扣款帳戶 <select id="txFromAcc"></select></label>
+          <label>轉入帳戶 <select id="txToAcc"></select></label>
+        </div>
+        <div id="catRow" class="grid-2">
+          <label>大分類 <select id="txCat"></select></label>
+          <label>子項目 <select id="txSubCat"></select></label>
+        </div>
+        <label id="debtRow" class="hidden">債務對象 <select id="txDebt"></select></label>
+        <div class="grid-2">
+          <label>標籤 <input type="text" id="txTags" placeholder="#出國旅遊" /></label>
+          <label>備註 <input type="text" id="txNote" placeholder="店名或說明" /></label>
+        </div>
+        <button type="submit" class="btn primary full">儲存紀錄</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- 工時編輯抽屜 -->
+  <div id="workModal" class="modal hidden">
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <strong id="workModalTitle">編輯工時</strong>
+        <button id="btnCloseWorkModal" class="btn ghost sm">關閉</button>
+      </div>
+      <form id="workForm" class="stack">
+        <input type="hidden" id="workDate" />
+        <input type="hidden" id="workJob" />
+        <div id="workJob2Fields">
+          <label>工作 2 時數 <input type="number" step="0.5" id="workHours" placeholder="例如 8" /></label>
+        </div>
+        <div id="workJob3Fields" class="hidden stack">
+          <label>班別
+            <select id="workShift">
+              <option value="">無排班</option>
+              <option value="C9">C9（920 元）</option>
+              <option value="C10">C10（710 元）</option>
+            </select>
+          </label>
+          <label>加班時數（250 元/時）<input type="number" step="0.5" id="workOt" value="0" /></label>
+        </div>
+        <label>備註 <input type="text" id="workNote" /></label>
+        <button type="submit" class="btn primary full">儲存工時（不列入記帳）</button>
+      </form>
+    </div>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
