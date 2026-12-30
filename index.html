@@ -92,13 +92,35 @@
         </div>
       </section>
 
-      <!-- 明細 -->
+      <!-- 明細（含篩選與即時加總） -->
       <section id="tab-tx" class="tab-view hidden">
-        <div class="card"><input type="search" id="txSearch" placeholder="搜尋分類、標籤或備註..." /></div>
+        <div class="card stack">
+          <input type="search" id="txSearch" placeholder="搜尋分類、標籤或備註..." />
+          <div class="grid-3">
+            <select id="txFilterType">
+              <option value="ALL">全部類型</option>
+              <option value="EXPENSE">支出</option>
+              <option value="INCOME">收入</option>
+              <option value="TRANSFER">轉帳</option>
+              <option value="PREPAID_LOG">儲值卡紀錄</option>
+              <option value="DEBT_REPAY">債務還款</option>
+            </select>
+            <select id="txFilterCat"><option value="ALL">全部分類</option></select>
+            <select id="txFilterCurrency">
+              <option value="ALL">全部幣別</option>
+              <option value="TWD">TWD</option>
+              <option value="USD">USD</option>
+            </select>
+          </div>
+          <div class="metric-row">
+            <span class="muted" id="txFilterCount">共 0 筆</span>
+            <span>篩選折合 TWD 總額：<strong id="txFilterTotal">NT$ 0</strong></span>
+          </div>
+        </div>
         <div id="txList" class="stack"></div>
       </section>
 
-      <!-- Phase 2：資產頁籤化 + 11 日基準 KPI -->
+      <!-- 資產 -->
       <section id="tab-assets" class="tab-view hidden">
         <div class="card">
           <div class="card-head">
@@ -111,14 +133,12 @@
             <div class="mini-box"><small>外幣存款</small><strong id="kpiFx">-</strong><div class="muted" id="kpiFxDiff"></div></div>
           </div>
         </div>
-
         <div class="asset-tabs" id="assetTabs">
           <button class="seg-btn active" data-atab="banks">銀行</button>
           <button class="seg-btn" data-atab="cards">卡/現</button>
           <button class="seg-btn" data-atab="debts">債務</button>
           <button class="seg-btn" data-atab="invest">投資/保單</button>
         </div>
-
         <div id="atab-banks" class="card stack"></div>
         <div id="atab-cards" class="card stack hidden"></div>
         <div id="atab-debts" class="card stack hidden"></div>
@@ -141,10 +161,39 @@
         </div>
       </section>
 
-      <!-- 報表 -->
+      <!-- Phase 3：報表（10 日結算週期 + 圖表 + 單項篩選） -->
       <section id="tab-report" class="tab-view hidden">
-        <div class="card"><div class="card-head"><span>支出分類排行（本月）</span></div><div id="reportCategories" class="stack"></div></div>
-        <div class="card"><div class="card-head"><span>歷史快照</span></div><div id="reportSnapshots" class="stack"></div></div>
+        <div class="card stack">
+          <div class="card-head">
+            <span>結算報表區間</span>
+            <div class="head-actions">
+              <button id="btnModeCycle10" class="seg-btn active sm">11～10 日週期</button>
+              <button id="btnModeCalendar" class="seg-btn sm">自然月</button>
+            </div>
+          </div>
+          <div id="reportBanner" class="summary-box"></div>
+          <div class="grid-3">
+            <div class="mini-box"><small>區間收入</small><strong id="repIncome">NT$ 0</strong></div>
+            <div class="mini-box"><small>區間支出</small><strong id="repExpense">NT$ 0</strong></div>
+            <div class="mini-box"><small>區間結餘</small><strong id="repNet">NT$ 0</strong></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><span>開銷分類佔比圖</span><span class="muted" id="repTopCat"></span></div>
+          <div id="reportChart" class="chart-wrap"></div>
+        </div>
+
+        <div class="card stack">
+          <div class="card-head"><span>單一項目篩選與加總</span></div>
+          <select id="repCatFilter"><option value="ALL">全部支出分類</option></select>
+          <div id="reportCategories" class="stack"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><span>歷史快照</span></div>
+          <div id="reportSnapshots" class="stack"></div>
+        </div>
       </section>
     </main>
 
@@ -154,6 +203,7 @@
       <button class="nav-btn fab" id="btnOpenTxModal">＋</button>
       <button class="nav-btn" data-tab="assets">資產</button>
       <button class="nav-btn" data-tab="work">工時</button>
+      <button class="nav-btn" data-tab="report">報表</button>
     </nav>
   </div>
 
