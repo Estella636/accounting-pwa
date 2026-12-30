@@ -25,14 +25,14 @@ body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Ro
 
 .card { background: var(--card); border-radius: 14px; padding: 14px; border: 1px solid var(--border); }
 .card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; font-weight: 600; }
-.head-actions { display: flex; align-items: center; gap: 8px; }
+.head-actions { display: flex; align-items: center; gap: 6px; }
 
 .progress { height: 10px; background: #e2e8f0; border-radius: 999px; overflow: hidden; margin-bottom: 8px; }
 .progress-bar { height: 100%; width: 0%; transition: width 0.25s ease; }
 .progress-bar.income { background: var(--income); }
 .progress-bar.expense { background: var(--expense); }
 
-.metric-row, .total-line { display: flex; justify-content: space-between; align-items: center; font-size: 0.92rem; }
+.metric-row, .total-line { display: flex; justify-content: space-between; align-items: center; font-size: 0.9rem; }
 .total-line { border-top: 1px dashed var(--border); padding-top: 8px; margin-top: 6px; }
 
 .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
@@ -51,8 +51,15 @@ body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Ro
 .badge.done { background: #dcfce7; color: #166534; }
 
 .asset-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
-.seg-btn { border: 1px solid var(--border); background: var(--card); border-radius: 10px; padding: 8px 4px; font-weight: 600; font-size: 0.85rem; cursor: pointer; }
+.seg-btn { border: 1px solid var(--border); background: var(--card); border-radius: 10px; padding: 8px 4px; font-weight: 600; font-size: 0.82rem; cursor: pointer; }
+.seg-btn.sm { padding: 5px 8px; font-size: 0.76rem; }
 .seg-btn.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+
+.chart-wrap { display: flex; flex-direction: column; gap: 8px; }
+.bar-row { display: flex; flex-direction: column; gap: 4px; }
+.bar-meta { display: flex; justify-content: space-between; font-size: 0.82rem; }
+.bar-track { height: 10px; background: var(--bg); border-radius: 999px; overflow: hidden; }
+.bar-fill { height: 100%; border-radius: 999px; }
 
 .btn { border: 1px solid var(--border); background: var(--card); color: var(--text); border-radius: 10px; padding: 10px 12px; font-weight: 600; cursor: pointer; }
 .btn.primary { background: var(--primary); color: #fff; border-color: var(--primary); }
@@ -63,12 +70,12 @@ body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Ro
 .link-btn.sm { font-size: 0.82rem; }
 
 label { display: flex; flex-direction: column; gap: 4px; font-size: 0.85rem; }
-input, select { border: 1px solid var(--border); border-radius: 9px; padding: 9px 10px; font-size: 0.95rem; background: #fff; width: 100%; }
+input, select { border: 1px solid var(--border); border-radius: 9px; padding: 9px 10px; font-size: 0.92rem; background: #fff; width: 100%; }
 
-.bottom-nav { position: fixed; bottom: 0; left: 0; right: 0; height: 64px; background: var(--card); border-top: 1px solid var(--border); display: grid; grid-template-columns: repeat(5, 1fr); align-items: center; z-index: 20; }
-.nav-btn { background: none; border: none; color: var(--muted); font-size: 0.82rem; font-weight: 600; padding: 8px 0; cursor: pointer; }
+.bottom-nav { position: fixed; bottom: 0; left: 0; right: 0; height: 64px; background: var(--card); border-top: 1px solid var(--border); display: grid; grid-template-columns: repeat(6, 1fr); align-items: center; z-index: 20; }
+.nav-btn { background: none; border: none; color: var(--muted); font-size: 0.76rem; font-weight: 600; padding: 8px 0; cursor: pointer; }
 .nav-btn.active { color: var(--primary); }
-.nav-btn.fab { width: 48px; height: 48px; margin: 0 auto; border-radius: 999px; background: var(--primary); color: #fff; font-size: 1.5rem; line-height: 1; }
+.nav-btn.fab { width: 44px; height: 44px; margin: 0 auto; border-radius: 999px; background: var(--primary); color: #fff; font-size: 1.4rem; line-height: 1; }
 
 .legend-row { display: flex; flex-wrap: wrap; gap: 10px; font-size: 0.8rem; margin-bottom: 10px; }
 .legend-item { display: inline-flex; align-items: center; gap: 5px; }
