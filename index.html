@@ -40,7 +40,6 @@
     </header>
 
     <main id="mainContent" class="main-content">
-      <!-- 首頁 -->
       <section id="tab-home" class="tab-view">
         <div class="card">
           <div class="card-head">
@@ -92,7 +91,6 @@
         </div>
       </section>
 
-      <!-- 明細（含篩選與即時加總） -->
       <section id="tab-tx" class="tab-view hidden">
         <div class="card stack">
           <input type="search" id="txSearch" placeholder="搜尋分類、標籤或備註..." />
@@ -120,7 +118,6 @@
         <div id="txList" class="stack"></div>
       </section>
 
-      <!-- 資產 -->
       <section id="tab-assets" class="tab-view hidden">
         <div class="card">
           <div class="card-head">
@@ -145,7 +142,6 @@
         <div id="atab-invest" class="card stack hidden"></div>
       </section>
 
-      <!-- 工時合併月曆 -->
       <section id="tab-work" class="tab-view hidden">
         <div class="card">
           <div class="legend-row">
@@ -161,7 +157,6 @@
         </div>
       </section>
 
-      <!-- Phase 3：報表（10 日結算週期 + 圖表 + 單項篩選） -->
       <section id="tab-report" class="tab-view hidden">
         <div class="card stack">
           <div class="card-head">
@@ -220,10 +215,10 @@
     </div>
   </div>
 
-  <!-- 記帳 Modal -->
+  <!-- 記帳 / 編輯 Modal -->
   <div id="txModal" class="modal hidden">
     <div class="modal-sheet">
-      <div class="modal-head"><strong>新增紀錄</strong><button id="btnCloseTxModal" class="btn ghost sm">關閉</button></div>
+      <div class="modal-head"><strong id="txModalTitle">新增紀錄</strong><button id="btnCloseTxModal" class="btn ghost sm">關閉</button></div>
       <form id="txForm" class="stack">
         <label>類型
           <select id="txType">
@@ -257,6 +252,10 @@
           <label>子項目 <select id="txSubCat"></select></label>
         </div>
         <label id="debtRow" class="hidden">債務對象 <select id="txDebt"></select></label>
+        <div id="installmentRow" class="grid-2">
+          <label>分期總期數 <input type="number" min="1" max="60" step="1" id="txInstTotal" value="1" /></label>
+          <label>目前第幾期 <input type="number" min="1" max="60" step="1" id="txInstCurrent" value="1" /></label>
+        </div>
         <div class="grid-2">
           <label>標籤 <input type="text" id="txTags" placeholder="#出國旅遊" /></label>
           <label>備註 <input type="text" id="txNote" placeholder="店名或說明" /></label>
