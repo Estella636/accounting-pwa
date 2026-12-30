@@ -67,10 +67,23 @@ async function apiCall(action, payload = {}) {
   const body = Object.assign({ action, token: state.token }, payload);
   const res = await fetch(API_URL, {
     method: 'POST',
+    redirect: 'follow',
     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
     body: JSON.stringify(body)
   });
-  const json = await res.json();
+
+  const rawText = await res.text();
+  let json;
+  try {
+    json = JSON.parse(rawText);
+  } catch (_) {
+    const snippet = rawText.replace(/\s+/g, ' ').slice(0, 160);
+    throw new Error(`後端回傳非 JSON（HTTP ${res.status}）：${snippet || '空回應'}`);
+  }
+
+  if (!res.ok && !json.ok) {
+    throw new Error(json.error || `HTTP ${res.status}`);
+  }
   if (!json.ok) {
     if (json.code === 401) logout();
     throw new Error(json.error || 'API 請求失敗');
@@ -82,7 +95,8 @@ async function fetchLatestFxRates() {
   state.fxRates.USD = Number(state.data?.usdRate || 32.5);
   try {
     const res = await fetch('https://open.er-api.com/v6/latest/TWD');
-    const json = await res.json();
+    const rawText = await res.text();
+    const json = JSON.parse(rawText);
     if (json && json.result === 'success' && json.rates) {
       if (json.rates.USD) state.fxRates.USD = Number((1 / json.rates.USD).toFixed(2));
       if (json.rates.JPY) state.fxRates.JPY = Number((1 / json.rates.JPY).toFixed(4));
@@ -166,7 +180,7 @@ function renderHome() {
   const byCat = {};
   (state.data.recentTransactions || []).forEach(tx => {
     if (String(tx.Date || '').slice(0, 7) !== state.month || tx.Type === 'PREPAID_LOG') return;
-    const fx = tx.Currency === 'USD' ? Number(tx.FxRate || usdRate) : 1;
+    const fx = tx.Currency === 'TWD' ? 1 : Number(tx.FxRate || (tx.Currency === 'USD' ? usdRate : 1));
     if (tx.Type === 'EXPENSE') {
       const cat = tx.Category || '未分類';
       byCat[cat] = (byCat[cat] || 0) + Number(tx.Amount || 0) * fx;
@@ -205,7 +219,7 @@ function renderTransactions() {
 
   const totalTwd = list.reduce((sum, tx) => {
     if (tx.Type === 'PREPAID_LOG') return sum;
-    const fx = tx.Currency === 'USD' ? Number(tx.FxRate || usdRate) : 1;
+    const fx = tx.Currency === 'TWD' ? 1 : Number(tx.FxRate || (tx.Currency === 'USD' ? usdRate : 1));
     return sum + Number(tx.Amount || 0) * fx;
   }, 0);
 
@@ -266,7 +280,7 @@ function openEditTxModal(txId) {
 }
 
 async function handleDeleteTx(txId) {
-  if (!confirm('確定要刪除這筆明細嗎？此動作會從試算表移除。')) return;
+  if (!confirm('確定要刪除這筆明細嗎？此動作會從試算表移除（若為債務還款會回滾剩餘本金）。')) return;
   await apiCall('deleteTransaction', { id: txId });
   await loadBootstrap();
 }
@@ -286,7 +300,7 @@ function renderCardInstallmentsSummary() {
 
   const rowsHtml = instTxs.map(tx => {
     const inst = getInstallmentInfo(tx);
-    const fx = tx.Currency === 'USD' ? Number(tx.FxRate || usdRate) : 1;
+    const fx = tx.Currency === 'TWD' ? 1 : Number(tx.FxRate || (tx.Currency === 'USD' ? usdRate : 1));
     const perPeriodTwd = Number(tx.Amount || 0) * fx;
     const remPeriods = Math.max(0, inst.total - inst.current);
     const remTwd = perPeriodTwd * remPeriods;
@@ -325,55 +339,62 @@ function renderCardInstallmentsSummary() {
   `;
 }
 
+let isAdvancingInstallment = false;
 async function handleNextInstallment(txId) {
-  const txs = state.data.recentTransactions || [];
-  const tx = txs.find(t => t.TxId === txId);
-  if (!tx) return;
+  if (isAdvancingInstallment) return;
+  isAdvancingInstallment = true;
+  try {
+    const txs = state.data.recentTransactions || [];
+    const tx = txs.find(t => t.TxId === txId);
+    if (!tx) return;
 
-  const inst = getInstallmentInfo(tx);
-  if (inst.current >= inst.total) return;
+    const inst = getInstallmentInfo(tx);
+    if (inst.current >= inst.total) return;
 
-  const nextCurrent = inst.current + 1;
-  const nextDate = addOneMonthToDateStr(tx.Date);
-  const title = tx.Note || tx.SubCategory || tx.Category || '分期消費';
+    const nextCurrent = inst.current + 1;
+    const nextDate = addOneMonthToDateStr(tx.Date);
+    const title = tx.Note || tx.SubCategory || tx.Category || '分期消費';
 
-  const alreadyExists = txs.some(t =>
-    t.TxId !== tx.TxId &&
-    (t.Category || '') === (tx.Category || '') &&
-    (t.SubCategory || '') === (tx.SubCategory || '') &&
-    Number(t.InstallmentTotal || 1) === inst.total &&
-    Number(t.InstallmentCurrent || 1) === nextCurrent
-  );
-  if (alreadyExists && !confirm(`看起來已有「${title}」第 ${nextCurrent}/${inst.total} 期紀錄，仍要再產生一筆嗎？`)) {
-    return;
-  }
-
-  const nextNote = tx.Note
-    ? String(tx.Note).replace(/\s*\(\d+\/\d+\)\s*$/, '') + ` (${nextCurrent}/${inst.total})`
-    : `分期 (${nextCurrent}/${inst.total})`;
-
-  await apiCall('addTransaction', {
-    payload: {
-      type: tx.Type || 'EXPENSE',
-      date: nextDate,
-      currency: tx.Currency || 'TWD',
-      amount: Number(tx.Amount || 0),
-      fxRate: Number(tx.FxRate || state.data?.usdRate || 32.5),
-      principal: Number(tx.Principal || 0),
-      interest: Number(tx.Interest || 0),
-      fromAccountId: tx.FromAccountId || '',
-      toAccountId: tx.ToAccountId || '',
-      category: tx.Category || '',
-      subCategory: tx.SubCategory || '',
-      debtId: tx.DebtId || '',
-      installmentTotal: inst.total,
-      installmentCurrent: nextCurrent,
-      tags: tx.Tags || '',
-      note: nextNote
+    const alreadyExists = txs.some(t =>
+      t.TxId !== tx.TxId &&
+      (t.Category || '') === (tx.Category || '') &&
+      (t.SubCategory || '') === (tx.SubCategory || '') &&
+      Number(t.InstallmentTotal || 1) === inst.total &&
+      Number(t.InstallmentCurrent || 1) === nextCurrent
+    );
+    if (alreadyExists && !confirm(`看起來已有「${title}」第 ${nextCurrent}/${inst.total} 期紀錄，仍要再產生一筆嗎？`)) {
+      return;
     }
-  });
 
-  await loadBootstrap();
+    const nextNote = tx.Note
+      ? String(tx.Note).replace(/\s*\(\d+\/\d+\)\s*$/, '') + ` (${nextCurrent}/${inst.total})`
+      : `分期 (${nextCurrent}/${inst.total})`;
+
+    await apiCall('addTransaction', {
+      payload: {
+        type: tx.Type || 'EXPENSE',
+        date: nextDate,
+        currency: tx.Currency || 'TWD',
+        amount: Number(tx.Amount || 0),
+        fxRate: Number(tx.FxRate || state.data?.usdRate || 32.5),
+        principal: Number(tx.Principal || 0),
+        interest: Number(tx.Interest || 0),
+        fromAccountId: tx.FromAccountId || '',
+        toAccountId: tx.ToAccountId || '',
+        category: tx.Category || '',
+        subCategory: tx.SubCategory || '',
+        debtId: tx.DebtId || '',
+        installmentTotal: inst.total,
+        installmentCurrent: nextCurrent,
+        tags: tx.Tags || '',
+        note: nextNote
+      }
+    });
+
+    await loadBootstrap();
+  } finally {
+    isAdvancingInstallment = false;
+  }
 }
 
 function renderReport() {
@@ -387,7 +408,7 @@ function renderReport() {
   (state.data.recentTransactions || []).forEach(tx => {
     const d = String(tx.Date || '').slice(0, 10);
     if (d < range.start || d > range.end || tx.Type === 'PREPAID_LOG') return;
-    const fx = tx.Currency === 'USD' ? Number(tx.FxRate || usdRate) : 1;
+    const fx = tx.Currency === 'TWD' ? 1 : Number(tx.FxRate || (tx.Currency === 'USD' ? usdRate : 1));
     const amtTwd = Number(tx.Amount || 0) * fx;
     if (tx.Type === 'INCOME') inc += amtTwd;
     else if (tx.Type === 'EXPENSE') {
@@ -669,17 +690,28 @@ $('txCat').addEventListener('change', () => {
 });
 $('txForm').addEventListener('submit', async (e) => {
   e.preventDefault();
+  const txType = $('txType').value;
   const cur = $('txCurrency').value;
   const instTotal = Math.max(1, Number($('txInstTotal').value || 1));
   const instCurrent = Math.min(instTotal, Math.max(1, Number($('txInstCurrent').value || 1)));
+  const hideCat = txType === 'TRANSFER' || txType === 'DEBT_REPAY';
   const payload = {
-    type: $('txType').value, date: $('txDate').value, currency: cur, amount: Number($('txAmount').value || 0),
+    type: txType,
+    date: $('txDate').value,
+    currency: cur,
+    amount: Number($('txAmount').value || 0),
     fxRate: cur === 'TWD' ? 1 : Number($('txFxRate').value || state.fxRates[cur] || 32.5),
-    principal: Number($('txPrincipal').value || 0), interest: Number($('txInterest').value || 0),
-    fromAccountId: $('txFromAcc').value, toAccountId: $('txToAcc').value, category: $('txCat').value,
-    subCategory: $('txSubCat').value, debtId: $('txDebt').value,
-    installmentTotal: instTotal, installmentCurrent: instCurrent,
-    tags: $('txTags').value.trim(), note: $('txNote').value.trim()
+    principal: Number($('txPrincipal').value || 0),
+    interest: Number($('txInterest').value || 0),
+    fromAccountId: txType === 'PREPAID_LOG' ? '' : $('txFromAcc').value,
+    toAccountId: txType === 'PREPAID_LOG' ? '' : $('txToAcc').value,
+    category: hideCat ? '' : $('txCat').value,
+    subCategory: hideCat ? '' : $('txSubCat').value,
+    debtId: txType === 'DEBT_REPAY' ? $('txDebt').value : '',
+    installmentTotal: instTotal,
+    installmentCurrent: instCurrent,
+    tags: $('txTags').value.trim(),
+    note: $('txNote').value.trim()
   };
   if (state.editingTxId) await apiCall('updateTransaction', { id: state.editingTxId, payload });
   else await apiCall('addTransaction', { payload });
