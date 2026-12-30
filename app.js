@@ -8,6 +8,7 @@ const DEFAULT_BANK_NAMES = {
 };
 const DEFAULT_PREPAID_NAMES = { CARD_T_1: 'TPASS', CARD_T_2: 'iCASH', CARD_T_3: '會員卡片', CARD_T_4: '儲值卡 4' };
 const DEFAULT_JOB_NAMES = { JOB1: '樂聚多', JOB2: '吉豚屋', JOB3: '青花驕' };
+const CHART_COLORS = ['#1d4ed8', '#16a34a', '#ea580c', '#9333ea', '#0891b2', '#ca8a04', '#dc2626', '#64748b'];
 
 const state = {
   token: localStorage.getItem(STORAGE_TOKEN_KEY) || '',
@@ -15,6 +16,7 @@ const state = {
   data: null,
   showAllBanks: false,
   activeAssetTab: 'banks',
+  reportMode: 'CYCLE_10', // CYCLE_10 (上月11~本月10) | CALENDAR
   fxRates: { TWD: 1, USD: 32.5, JPY: 0.21, EUR: 35.0 }
 };
 
@@ -27,6 +29,30 @@ function getDisplayAccountName(acc) {
   return DEFAULT_BANK_NAMES[id] || DEFAULT_PREPAID_NAMES[id] || acc.name || acc.Name || id;
 }
 function getDisplayJobName(jobId) { return DEFAULT_JOB_NAMES[jobId] || jobId; }
+
+function prevMonthStr(yyyyMm) {
+  const [y, m] = yyyyMm.split('-').map(Number);
+  const d = new Date(y, m - 2, 1);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+}
+
+function getReportRange() {
+  if (state.reportMode === 'CALENDAR') {
+    const [y, m] = state.month.split('-').map(Number);
+    const lastDay = new Date(y, m, 0).getDate();
+    return {
+      label: '自然月',
+      start: `${state.month}-01`,
+      end: `${state.month}-${String(lastDay).padStart(2, '0')}`
+    };
+  }
+  const prev = prevMonthStr(state.month);
+  return {
+    label: '每月 10 日結算（11～10 日）',
+    start: `${prev}-11`,
+    end: `${state.month}-10`
+  };
+}
 
 async function apiCall(action, payload = {}) {
   const body = Object.assign({ action, token: state.token }, payload);
@@ -83,6 +109,7 @@ async function loadBootstrap() {
 
 function renderAll() {
   renderHome();
+  populateTxFilters();
   renderTransactions();
   renderAssets();
   renderWorkCalendar();
@@ -144,12 +171,38 @@ function renderHome() {
     : '<div class="muted">本月尚無開銷紀錄</div>';
 }
 
+function populateTxFilters() {
+  const txs = state.data.recentTransactions || [];
+  const cats = Array.from(new Set(txs.map(t => t.Category).filter(Boolean)));
+  const curCat = $('txFilterCat').value;
+  $('txFilterCat').innerHTML = '<option value="ALL">全部分類</option>' + cats.map(c => `<option value="${c}">${c}</option>`).join('');
+  if (cats.includes(curCat)) $('txFilterCat').value = curCat;
+}
+
 function renderTransactions() {
   const q = ($('txSearch').value || '').trim().toLowerCase();
+  const fType = $('txFilterType').value;
+  const fCat = $('txFilterCat').value;
+  const fCur = $('txFilterCurrency').value;
+  const usdRate = Number(state.data.usdRate || 32.5);
+
   const list = (state.data.recentTransactions || []).filter(tx => {
+    if (fType !== 'ALL' && tx.Type !== fType) return false;
+    if (fCat !== 'ALL' && (tx.Category || '') !== fCat) return false;
+    if (fCur !== 'ALL' && (tx.Currency || 'TWD') !== fCur) return false;
     if (!q) return true;
     return [tx.Category, tx.SubCategory, tx.Tags, tx.Note, tx.Type].join(' ').toLowerCase().includes(q);
   });
+
+  const totalTwd = list.reduce((sum, tx) => {
+    if (tx.Type === 'PREPAID_LOG') return sum;
+    const fx = tx.Currency === 'USD' ? Number(tx.FxRate || usdRate) : 1;
+    return sum + Number(tx.Amount || 0) * fx;
+  }, 0);
+
+  $('txFilterCount').textContent = `共 ${list.length} 筆`;
+  $('txFilterTotal').textContent = fmtTwd(totalTwd);
+
   $('txList').innerHTML = list.map(tx => {
     const badge = tx.Type === 'PREPAID_LOG' ? '<span class="badge">僅紀錄不扣款</span>' : '';
     return `
@@ -158,7 +211,79 @@ function renderTransactions() {
         <strong>${tx.Currency || 'TWD'} ${Number(tx.Amount || 0).toLocaleString()}</strong>
       </div>
     `;
-  }).join('') || '<div class="muted">尚無紀錄</div>';
+  }).join('') || '<div class="muted">尚無符合條件的紀錄</div>';
+}
+
+function renderReport() {
+  const range = getReportRange();
+  const isDay10 = new Date().getDate() === 10 && state.reportMode === 'CYCLE_10';
+  $('reportBanner').innerHTML = `
+    區間：<strong>${range.start} ～ ${range.end}</strong>（${range.label}）
+    ${isDay10 ? '<span class="badge done">今日 10 日結算日</span>' : ''}
+  `;
+
+  const usdRate = Number(state.data.usdRate || 32.5);
+  let inc = 0, exp = 0;
+  const byCat = {};
+
+  (state.data.recentTransactions || []).forEach(tx => {
+    const d = String(tx.Date || '').slice(0, 10);
+    if (d < range.start || d > range.end || tx.Type === 'PREPAID_LOG') return;
+    const fx = tx.Currency === 'USD' ? Number(tx.FxRate || usdRate) : 1;
+    const amtTwd = Number(tx.Amount || 0) * fx;
+
+    if (tx.Type === 'INCOME') inc += amtTwd;
+    else if (tx.Type === 'EXPENSE') {
+      exp += amtTwd;
+      const cat = tx.Category || '未分類';
+      byCat[cat] = (byCat[cat] || 0) + amtTwd;
+    } else if (tx.Type === 'DEBT_REPAY' && Number(tx.Interest || 0) > 0) {
+      const intTwd = Number(tx.Interest || 0) * fx;
+      exp += intTwd;
+      byCat['債務利息'] = (byCat['債務利息'] || 0) + intTwd;
+    }
+  });
+
+  $('repIncome').textContent = fmtTwd(inc);
+  $('repExpense').textContent = fmtTwd(exp);
+  $('repNet').textContent = fmtTwd(inc - exp);
+
+  const sortedCats = Object.entries(byCat).sort((a, b) => b[1] - a[1]);
+  $('repTopCat').textContent = sortedCats.length ? `最高：${sortedCats[0][0]}` : '';
+
+  // 圖表（橫條佔比）
+  const maxVal = sortedCats.length ? sortedCats[0][1] : 1;
+  $('reportChart').innerHTML = sortedCats.length
+    ? sortedCats.slice(0, 8).map(([k, v], i) => {
+        const pct = exp > 0 ? Math.round((v / exp) * 100) : 0;
+        const w = Math.max(4, Math.round((v / maxVal) * 100));
+        const color = CHART_COLORS[i % CHART_COLORS.length];
+        return `
+          <div class="bar-row">
+            <div class="bar-meta"><span>${k}（${pct}%）</span><strong>${fmtTwd(v)}</strong></div>
+            <div class="bar-track"><div class="bar-fill" style="width:${w}%;background:${color};"></div></div>
+          </div>
+        `;
+      }).join('')
+    : '<div class="muted">此區間尚無支出可繪製圖表</div>';
+
+  // 單一項目篩選下拉與總額
+  const curRepCat = $('repCatFilter').value;
+  $('repCatFilter').innerHTML = '<option value="ALL">全部支出分類</option>' + sortedCats.map(([k]) => `<option value="${k}">${k}</option>`).join('');
+  if (sortedCats.some(([k]) => k === curRepCat)) $('repCatFilter').value = curRepCat;
+
+  const filteredCats = $('repCatFilter').value === 'ALL'
+    ? sortedCats
+    : sortedCats.filter(([k]) => k === $('repCatFilter').value);
+
+  $('reportCategories').innerHTML = filteredCats.length
+    ? filteredCats.map(([k, v]) => `<div class="list-row"><span>${k}</span><strong>${fmtTwd(v)}</strong></div>`).join('')
+    : '<div class="muted">此區間尚無支出</div>';
+
+  const snaps = state.data.snapshots || [];
+  $('reportSnapshots').innerHTML = snaps.length
+    ? snaps.map(s => `<div class="list-row"><span>${s.Month} <small class="muted">${s.SnapshotType || ''}</small></span><span>收入 ${fmtTwd(s.IncomeTwd)} / 花費 ${fmtTwd(s.ExpenseTwd)}</span></div>`).join('')
+    : '<div class="muted">尚未儲存快照</div>';
 }
 
 function renderAssets() {
@@ -184,7 +309,6 @@ function renderAssets() {
       </div>
     `).join('')}
   `;
-
   $('atab-cards').innerHTML = cardsAndCash.map(a => `
     <div class="list-row"><span>${getDisplayAccountName(a)} <small class="muted">(${a.type})</small></span><strong>${a.currency} ${Number(a.balance || 0).toLocaleString()}</strong></div>
   `).join('');
@@ -202,17 +326,10 @@ function renderAssets() {
     </div>
     ${debts.map(d => {
       const done = String(d.IsCompleted || '').toUpperCase() === 'TRUE';
-      return `
-        <div class="list-row clickable" data-debt-id="${d.DebtId}">
-          <div><strong>${d.Name}</strong> ${done ? '<span class="badge done">已完結</span>' : ''}<div class="muted">本月已還 ${Number(d.paidCurMonth || 0).toLocaleString()}｜目標 ${Number(d.MonthlyTarget || 0).toLocaleString()}</div></div>
-          <strong>${d.Currency} ${Number(d.RemainingPrincipal || 0).toLocaleString()}</strong>
-        </div>
-      `;
+      return `<div class="list-row clickable" data-debt-id="${d.DebtId}"><div><strong>${d.Name}</strong> ${done ? '<span class="badge done">已完結</span>' : ''}<div class="muted">本月已還 ${Number(d.paidCurMonth || 0).toLocaleString()}｜目標 ${Number(d.MonthlyTarget || 0).toLocaleString()}</div></div><strong>${d.Currency} ${Number(d.RemainingPrincipal || 0).toLocaleString()}</strong></div>`;
     }).join('')}
   `;
-  $('atab-debts').querySelectorAll('.list-row[data-debt-id]').forEach(el => {
-    el.addEventListener('click', () => openDebtDetail(el.dataset.debtId));
-  });
+  $('atab-debts').querySelectorAll('.list-row[data-debt-id]').forEach(el => el.addEventListener('click', () => openDebtDetail(el.dataset.debtId)));
 
   const invs = state.data.investments || [];
   const ins = state.data.insurance || [];
@@ -224,35 +341,16 @@ function renderAssets() {
     </div>
     <button id="btnOpenTradeModal" class="btn primary full">＋ 買進 / 賣出投資標的</button>
     <div class="card-head" style="margin-top:4px;"><span>投資持股（點擊看詳情）</span></div>
-    ${invs.map((i, idx) => `
-      <div class="list-row clickable" data-inv-idx="${idx}">
-        <div><strong>${i.Symbol} · ${i.Name}</strong><div class="muted">股數 ${i.Shares}｜均價 ${i.AvgCost}｜現價 ${i.MarketPrice}</div></div>
-        <strong>${i.Currency} ${(Number(i.Shares) * Number(i.MarketPrice)).toLocaleString()}</strong>
-      </div>
-    `).join('') || '<div class="muted">尚無持股</div>'}
+    ${invs.map((i, idx) => `<div class="list-row clickable" data-inv-idx="${idx}"><div><strong>${i.Symbol} · ${i.Name}</strong><div class="muted">股數 ${i.Shares}｜均價 ${i.AvgCost}｜現價 ${i.MarketPrice}</div></div><strong>${i.Currency} ${(Number(i.Shares) * Number(i.MarketPrice)).toLocaleString()}</strong></div>`).join('') || '<div class="muted">尚無持股</div>'}
     <div class="card-head" style="margin-top:6px;"><span>保單明細（點擊看詳情）</span></div>
     ${ins.map((x, idx) => {
-      const remP = (Number(x.TotalPeriods || 0) > 0) ? Math.max(0, Number(x.TotalPeriods) - Number(x.PaidPeriods || 0)) : null;
-      return `
-        <div class="list-row clickable" data-ins-idx="${idx}">
-          <div><strong>${x.Name}</strong> <span class="badge">${x.Kind}</span><div class="muted">${remP !== null ? '剩 ' + remP + ' 期｜' : ''}下次扣款 ${x.NextDueDate || '未填'}</div></div>
-          <strong>${x.Currency} ${Number(x.CashValue || 0).toLocaleString()}</strong>
-        </div>
-      `;
+      const remP = Number(x.TotalPeriods || 0) > 0 ? Math.max(0, Number(x.TotalPeriods) - Number(x.PaidPeriods || 0)) : null;
+      return `<div class="list-row clickable" data-ins-idx="${idx}"><div><strong>${x.Name}</strong> <span class="badge">${x.Kind}</span><div class="muted">${remP !== null ? '剩 ' + remP + ' 期｜' : ''}下次扣款 ${x.NextDueDate || '未填'}</div></div><strong>${x.Currency} ${Number(x.CashValue || 0).toLocaleString()}</strong></div>`;
     }).join('') || '<div class="muted">尚無保單</div>'}
   `;
-
-  $('btnOpenTradeModal')?.addEventListener('click', () => {
-    $('tradeDate').value = new Date().toISOString().slice(0, 10);
-    $('tradeModal').classList.remove('hidden');
-  });
-  $('atab-invest').querySelectorAll('[data-inv-idx]').forEach(el => {
-    el.addEventListener('click', () => openInvestmentDetail(invs[Number(el.dataset.invIdx)]));
-  });
-  $('atab-invest').querySelectorAll('[data-ins-idx]').forEach(el => {
-    el.addEventListener('click', () => openInsuranceDetail(ins[Number(el.dataset.insIdx)]));
-  });
-
+  $('btnOpenTradeModal')?.addEventListener('click', () => { $('tradeDate').value = new Date().toISOString().slice(0, 10); $('tradeModal').classList.remove('hidden'); });
+  $('atab-invest').querySelectorAll('[data-inv-idx]').forEach(el => el.addEventListener('click', () => openInvestmentDetail(invs[Number(el.dataset.invIdx)])));
+  $('atab-invest').querySelectorAll('[data-ins-idx]').forEach(el => el.addEventListener('click', () => openInsuranceDetail(ins[Number(el.dataset.insIdx)])));
   switchAssetTab(state.activeAssetTab);
 }
 
@@ -269,20 +367,13 @@ function openDebtDetail(debtId) {
   const paid = Number(d.paidCurMonth || 0);
   const ratePct = target > 0 ? Math.min(100, Math.round((paid / target) * 100)) : 0;
   const pays = (state.data.debtPayments || []).filter(p => p.DebtId === debtId).slice(0, 6);
-
   $('debtDetailTitle').textContent = `${d.Name} · 債務詳情`;
   $('debtDetailBody').innerHTML = `
-    <div class="summary-box">
-      剩餘本金：<strong>${d.Currency} ${Number(d.RemainingPrincipal || 0).toLocaleString()}</strong><br>
-      本月已還：<strong>${d.Currency} ${paid.toLocaleString()}</strong>（目標 ${target.toLocaleString()}，達成率 ${ratePct}%）
-    </div>
+    <div class="summary-box">剩餘本金：<strong>${d.Currency} ${Number(d.RemainingPrincipal || 0).toLocaleString()}</strong><br>本月已還：<strong>${d.Currency} ${paid.toLocaleString()}</strong>（目標 ${target.toLocaleString()}，達成率 ${ratePct}%）</div>
     ${pays.length ? pays.map(p => `<div class="list-row"><span>${String(p.Date).slice(0, 10)}</span><strong>本 ${p.Principal} / 息 ${p.Interest}</strong></div>`).join('') : '<div class="muted">尚無還款紀錄</div>'}
   `;
-  $('debtEditId').value = d.DebtId;
-  $('debtEditName').value = d.Name;
-  $('debtEditInitial').value = Number(d.InitialPrincipal || 0);
-  $('debtEditRemaining').value = Number(d.RemainingPrincipal || 0);
-  $('debtEditTarget').value = target;
+  $('debtEditId').value = d.DebtId; $('debtEditName').value = d.Name;
+  $('debtEditInitial').value = Number(d.InitialPrincipal || 0); $('debtEditRemaining').value = Number(d.RemainingPrincipal || 0); $('debtEditTarget').value = target;
   $('debtDetailModal').classList.remove('hidden');
 }
 
@@ -290,30 +381,15 @@ function openInvestmentDetail(inv) {
   const market = Number(inv.Shares || 0) * Number(inv.MarketPrice || 0);
   const net = market + Number(inv.TotalDividend || 0) + Number(inv.RealizedPnl || 0) - Number(inv.TotalFee || 0);
   $('itemDetailTitle').textContent = `${inv.Symbol} · ${inv.Name}`;
-  $('itemDetailBody').innerHTML = `
-    <div class="summary-box">
-      持有股數：<strong>${inv.Shares}</strong>｜均價：<strong>${inv.AvgCost}</strong>｜現價：<strong>${inv.MarketPrice}</strong><br>
-      投資市值：<strong>${inv.Currency} ${market.toLocaleString()}</strong><br>
-      投資淨值：<strong>${inv.Currency} ${net.toLocaleString()}</strong><br>
-      累計股息：${inv.TotalDividend || 0}｜已實現損益：${inv.RealizedPnl || 0}｜累計手續費：${inv.TotalFee || 0}
-    </div>
-  `;
+  $('itemDetailBody').innerHTML = `<div class="summary-box">持有股數：<strong>${inv.Shares}</strong>｜均價：<strong>${inv.AvgCost}</strong>｜現價：<strong>${inv.MarketPrice}</strong><br>投資市值：<strong>${inv.Currency} ${market.toLocaleString()}</strong><br>投資淨值：<strong>${inv.Currency} ${net.toLocaleString()}</strong><br>累計股息：${inv.TotalDividend || 0}｜已實現損益：${inv.RealizedPnl || 0}｜累計手續費：${inv.TotalFee || 0}</div>`;
   $('itemDetailModal').classList.remove('hidden');
 }
 
 function openInsuranceDetail(ins) {
-  const totalP = Number(ins.TotalPeriods || 0);
-  const paidP = Number(ins.PaidPeriods || 0);
+  const totalP = Number(ins.TotalPeriods || 0), paidP = Number(ins.PaidPeriods || 0);
   const remP = totalP > 0 ? Math.max(0, totalP - paidP) : '未設定';
   $('itemDetailTitle').textContent = `${ins.Name} · 保單詳情`;
-  $('itemDetailBody').innerHTML = `
-    <div class="summary-box">
-      險種：<strong>${ins.Kind}</strong>｜繳費頻率：<strong>${ins.PaymentFreq || '未設定'}</strong><br>
-      現金價值：<strong>${ins.Currency} ${Number(ins.CashValue || 0).toLocaleString()}</strong><br>
-      單期保費：<strong>${ins.Currency} ${Number(ins.Premium || 0).toLocaleString()}</strong>｜已繳總額：<strong>${Number(ins.PaidTotal || 0).toLocaleString()}</strong><br>
-      剩餘期數：<strong>${remP}</strong>｜預估下次扣款：<strong>${ins.NextDueDate || '未填'}</strong>
-    </div>
-  `;
+  $('itemDetailBody').innerHTML = `<div class="summary-box">險種：<strong>${ins.Kind}</strong>｜繳費頻率：<strong>${ins.PaymentFreq || '未設定'}</strong><br>現金價值：<strong>${ins.Currency} ${Number(ins.CashValue || 0).toLocaleString()}</strong><br>單期保費：<strong>${ins.Currency} ${Number(ins.Premium || 0).toLocaleString()}</strong>｜已繳總額：<strong>${Number(ins.PaidTotal || 0).toLocaleString()}</strong><br>剩餘期數：<strong>${remP}</strong>｜預估下次扣款：<strong>${ins.NextDueDate || '未填'}</strong></div>`;
   $('itemDetailModal').classList.remove('hidden');
 }
 
@@ -321,24 +397,18 @@ function renderWorkCalendar() {
   const wc = state.data.workCalendar;
   if (!wc) return;
   const j2 = wc.job2, j3 = wc.job3;
-  $('workSummaryBox').innerHTML = `
-    <strong>吉豚屋</strong>（${j2.cycleStart} ～ ${j2.cycleEnd}）：<strong>${j2.totalHours} hr</strong>（${j2.qualifiedBonus ? '已達 230 元/時' : '尚差 ' + j2.hoursToBonus + ' hr 跳級，目前 225 元/時'}）｜預估 <strong>${fmtTwd(j2.estimatedPay)}</strong><br>
-    <strong>青花驕</strong>（${wc.month}）：C9 ${j3.c9Count} 次、C10 ${j3.c10Count} 次、加班 ${j3.overtimeHours} hr｜預估 <strong>${fmtTwd(j3.estimatedPay)}</strong>
-  `;
+  $('workSummaryBox').innerHTML = `<strong>吉豚屋</strong>（${j2.cycleStart} ～ ${j2.cycleEnd}）：<strong>${j2.totalHours} hr</strong>（${j2.qualifiedBonus ? '已達 230 元/時' : '尚差 ' + j2.hoursToBonus + ' hr 跳級，目前 225 元/時'}）｜預估 <strong>${fmtTwd(j2.estimatedPay)}</strong><br><strong>青花驕</strong>（${wc.month}）：C9 ${j3.c9Count} 次、C10 ${j3.c10Count} 次、加班 ${j3.overtimeHours} hr｜預估 <strong>${fmtTwd(j3.estimatedPay)}</strong>`;
   const [y, m] = state.month.split('-').map(Number);
-  const firstDay = new Date(y, m - 1, 1).getDay();
-  const daysInMonth = new Date(y, m, 0).getDate();
+  const firstDay = new Date(y, m - 1, 1).getDay(), daysInMonth = new Date(y, m, 0).getDate();
   const j2Map = {}, j3Map = {};
   (j2.entries || []).forEach(e => { j2Map[String(e.Date).slice(0, 10)] = e; });
   (j3.entries || []).forEach(e => { j3Map[String(e.Date).slice(0, 10)] = e; });
-
   const cells = [];
   for (let i = 0; i < firstDay; i++) cells.push('<div></div>');
   for (let d = 1; d <= daysInMonth; d++) {
     const ds = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
     const e2 = j2Map[ds], e3 = j3Map[ds];
-    const has2 = Boolean(e2 && Number(e2.ShiftOrHours) > 0);
-    const has3 = Boolean(e3 && (e3.ShiftOrHours || Number(e3.OvertimeHours) > 0));
+    const has2 = Boolean(e2 && Number(e2.ShiftOrHours) > 0), has3 = Boolean(e3 && (e3.ShiftOrHours || Number(e3.OvertimeHours) > 0));
     const cls = has2 && has3 ? 'has-both' : has2 ? 'has-job2' : has3 ? 'has-job3' : '';
     const tag2 = has2 ? `<div class="cal-tag-job2">豚 ${e2.ShiftOrHours}h</div>` : '';
     const tag3 = has3 ? `<div class="cal-tag-job3">驕 ${e3.ShiftOrHours || ''}${Number(e3.OvertimeHours) ? '+' + e3.OvertimeHours + 'h' : ''}</div>` : '';
@@ -346,19 +416,6 @@ function renderWorkCalendar() {
   }
   $('calendarGrid').innerHTML = cells.join('');
   document.querySelectorAll('.cal-cell').forEach(el => el.addEventListener('click', () => openWorkModal(el.dataset.date)));
-}
-
-function renderReport() {
-  const byCat = {};
-  (state.data.recentTransactions || []).forEach(tx => {
-    if (tx.Type !== 'EXPENSE' || String(tx.Date || '').slice(0, 7) !== state.month) return;
-    const k = tx.Category || '未分類';
-    byCat[k] = (byCat[k] || 0) + Number(tx.Amount || 0);
-  });
-  const rows = Object.entries(byCat).sort((a, b) => b[1] - a[1]);
-  $('reportCategories').innerHTML = rows.map(([k, v]) => `<div class="list-row"><span>${k}</span><strong>${fmtTwd(v)}</strong></div>`).join('') || '<div class="muted">本月尚無支出</div>';
-  const snaps = state.data.snapshots || [];
-  $('reportSnapshots').innerHTML = snaps.map(s => `<div class="list-row"><span>${s.Month} <small class="muted">${s.SnapshotType || ''}</small></span><span>收入 ${fmtTwd(s.IncomeTwd)} / 花費 ${fmtTwd(s.ExpenseTwd)}</span></div>`).join('') || '<div class="muted">尚未儲存快照</div>';
 }
 
 function populateTxFormOptions() {
@@ -380,8 +437,7 @@ function updateSubCats(group) {
   $('txSubCat').innerHTML = subs.map(s => `<option value="${s}">${s}</option>`).join('');
 }
 function syncFxRateInput() {
-  const cur = $('txCurrency').value;
-  const isTwd = cur === 'TWD';
+  const cur = $('txCurrency').value, isTwd = cur === 'TWD';
   $('fxRateWrap').classList.toggle('hidden', isTwd);
   $('txFxRate').value = isTwd ? '' : (state.fxRates[cur] || state.data?.usdRate || 32.5);
 }
@@ -389,12 +445,9 @@ function openWorkModal(dateStr) {
   const wc = state.data.workCalendar || {};
   const e2 = (wc.job2?.entries || []).find(e => String(e.Date).slice(0, 10) === dateStr);
   const e3 = (wc.job3?.entries || []).find(e => String(e.Date).slice(0, 10) === dateStr);
-  $('workDate').value = dateStr;
-  $('workModalTitle').textContent = `${dateStr} · 排班編輯`;
-  $('workJob2Hours').value = e2 ? (e2.ShiftOrHours || '') : '';
-  $('workJob3Shift').value = e3 ? (e3.ShiftOrHours || '') : '';
-  $('workJob3Ot').value = e3 ? Number(e3.OvertimeHours || 0) : 0;
-  $('workNote').value = (e2 && e2.Note) || (e3 && e3.Note) || '';
+  $('workDate').value = dateStr; $('workModalTitle').textContent = `${dateStr} · 排班編輯`;
+  $('workJob2Hours').value = e2 ? (e2.ShiftOrHours || '') : ''; $('workJob3Shift').value = e3 ? (e3.ShiftOrHours || '') : '';
+  $('workJob3Ot').value = e3 ? Number(e3.OvertimeHours || 0) : 0; $('workNote').value = (e2 && e2.Note) || (e3 && e3.Note) || '';
   $('workModal').classList.remove('hidden');
 }
 
@@ -421,7 +474,12 @@ $('btnSnapshot').addEventListener('click', async () => { await apiCall('saveSnap
 $('btnSaveDay11').addEventListener('click', async () => { await apiCall('saveSnapshot', { month: state.month, snapshotType: 'DAY_11' }); await loadBootstrap(); alert('已儲存 11 日資產快照'); });
 $('btnToggleBanks').addEventListener('click', () => { state.showAllBanks = !state.showAllBanks; $('btnToggleBanks').textContent = state.showAllBanks ? '收合' : '展開全部'; renderHome(); });
 $('btnGoCalendar').addEventListener('click', () => switchTab('work'));
-$('txSearch').addEventListener('input', renderTransactions);
+
+['txSearch', 'txFilterType', 'txFilterCat', 'txFilterCurrency'].forEach(id => $(id).addEventListener('input', renderTransactions));
+$('repCatFilter').addEventListener('change', renderReport);
+$('btnModeCycle10').addEventListener('click', () => { state.reportMode = 'CYCLE_10'; $('btnModeCycle10').classList.add('active'); $('btnModeCalendar').classList.remove('active'); renderReport(); });
+$('btnModeCalendar').addEventListener('click', () => { state.reportMode = 'CALENDAR'; $('btnModeCalendar').classList.add('active'); $('btnModeCycle10').classList.remove('active'); renderReport(); });
+
 document.querySelectorAll('.nav-btn[data-tab]').forEach(btn => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
 document.querySelectorAll('#assetTabs .seg-btn').forEach(btn => btn.addEventListener('click', () => switchAssetTab(btn.dataset.atab)));
 
@@ -433,12 +491,7 @@ function switchTab(tab) {
   document.querySelectorAll('.nav-btn[data-tab]').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
 }
 
-$('btnEditBudget').addEventListener('click', () => {
-  $('cfgIncomeTarget').value = state.data.home.incomeTargetTwd;
-  $('cfgExpenseBudget').value = state.data.home.expenseBudgetTwd;
-  $('cfgUsdRate').value = state.data.usdRate || 32.5;
-  $('budgetModal').classList.remove('hidden');
-});
+$('btnEditBudget').addEventListener('click', () => { $('cfgIncomeTarget').value = state.data.home.incomeTargetTwd; $('cfgExpenseBudget').value = state.data.home.expenseBudgetTwd; $('cfgUsdRate').value = state.data.usdRate || 32.5; $('budgetModal').classList.remove('hidden'); });
 $('btnCloseBudgetModal').addEventListener('click', () => $('budgetModal').classList.add('hidden'));
 $('budgetForm').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -456,16 +509,12 @@ $('btnCloseWorkModal').addEventListener('click', () => $('workModal').classList.
 $('txCurrency').addEventListener('change', syncFxRateInput);
 $('txType').addEventListener('change', () => {
   const t = $('txType').value;
-  $('debtSplitRow').classList.toggle('hidden', t !== 'DEBT_REPAY');
-  $('normalAmtRow').classList.toggle('hidden', t === 'DEBT_REPAY');
-  $('debtRow').classList.toggle('hidden', t !== 'DEBT_REPAY');
-  $('accRow').classList.toggle('hidden', t === 'PREPAID_LOG');
-  $('catRow').classList.toggle('hidden', t === 'TRANSFER' || t === 'DEBT_REPAY');
-  populateTxFormOptions();
+  $('debtSplitRow').classList.toggle('hidden', t !== 'DEBT_REPAY'); $('normalAmtRow').classList.toggle('hidden', t === 'DEBT_REPAY');
+  $('debtRow').classList.toggle('hidden', t !== 'DEBT_REPAY'); $('accRow').classList.toggle('hidden', t === 'PREPAID_LOG');
+  $('catRow').classList.toggle('hidden', t === 'TRANSFER' || t === 'DEBT_REPAY'); populateTxFormOptions();
 });
 $('txCat').addEventListener('change', () => {
-  let catsObj = {};
-  try { catsObj = JSON.parse(state.data.settings.CATEGORIES_JSON || '{}'); } catch (_) {}
+  let catsObj = {}; try { catsObj = JSON.parse(state.data.settings.CATEGORIES_JSON || '{}'); } catch (_) {}
   updateSubCats($('txType').value === 'INCOME' ? (catsObj.income || {}) : (catsObj.expense || {}));
 });
 $('txForm').addEventListener('submit', async (e) => {
@@ -473,13 +522,11 @@ $('txForm').addEventListener('submit', async (e) => {
   const cur = $('txCurrency').value;
   await apiCall('addTransaction', {
     payload: {
-      type: $('txType').value, date: $('txDate').value, currency: cur,
-      amount: Number($('txAmount').value || 0),
+      type: $('txType').value, date: $('txDate').value, currency: cur, amount: Number($('txAmount').value || 0),
       fxRate: cur === 'TWD' ? 1 : Number($('txFxRate').value || state.fxRates[cur] || 32.5),
       principal: Number($('txPrincipal').value || 0), interest: Number($('txInterest').value || 0),
-      fromAccountId: $('txFromAcc').value, toAccountId: $('txToAcc').value,
-      category: $('txCat').value, subCategory: $('txSubCat').value, debtId: $('txDebt').value,
-      tags: $('txTags').value.trim(), note: $('txNote').value.trim()
+      fromAccountId: $('txFromAcc').value, toAccountId: $('txToAcc').value, category: $('txCat').value,
+      subCategory: $('txSubCat').value, debtId: $('txDebt').value, tags: $('txTags').value.trim(), note: $('txNote').value.trim()
     }
   });
   $('txModal').classList.add('hidden'); $('txForm').reset(); $('txDate').value = new Date().toISOString().slice(0, 10); $('txCurrency').value = 'TWD'; syncFxRateInput();
@@ -488,44 +535,26 @@ $('txForm').addEventListener('submit', async (e) => {
 
 $('debtTargetForm').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const debtId = $('debtEditId').value;
-  const orig = (state.data.debts || []).find(d => d.DebtId === debtId) || {};
-  await apiCall('upsertDebt', {
-    payload: {
-      DebtId: debtId, Name: $('debtEditName').value.trim(), Direction: orig.Direction || 'OWE_THEM', Currency: orig.Currency || 'TWD',
-      InitialPrincipal: Number($('debtEditInitial').value || 0), RemainingPrincipal: Number($('debtEditRemaining').value || 0),
-      MonthlyTarget: Number($('debtEditTarget').value || 0), Note: orig.Note || ''
-    }
-  });
+  const debtId = $('debtEditId').value, orig = (state.data.debts || []).find(d => d.DebtId === debtId) || {};
+  await apiCall('upsertDebt', { payload: { DebtId: debtId, Name: $('debtEditName').value.trim(), Direction: orig.Direction || 'OWE_THEM', Currency: orig.Currency || 'TWD', InitialPrincipal: Number($('debtEditInitial').value || 0), RemainingPrincipal: Number($('debtEditRemaining').value || 0), MonthlyTarget: Number($('debtEditTarget').value || 0), Note: orig.Note || '' } });
   $('debtDetailModal').classList.add('hidden'); await loadBootstrap();
 });
 $('btnCompleteDebt').addEventListener('click', async () => {
   const debtId = $('debtEditId').value;
   if (!debtId || !confirm('確定將此債務標記為已完結並歸零？')) return;
-  await apiCall('completeDebt', { debtId });
-  $('debtDetailModal').classList.add('hidden'); await loadBootstrap();
+  await apiCall('completeDebt', { debtId }); $('debtDetailModal').classList.add('hidden'); await loadBootstrap();
 });
 
 $('tradeForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const cur = $('tradeCurrency').value;
-  await apiCall('recordInvestmentTrade', {
-    payload: {
-      side: $('tradeSide').value, date: $('tradeDate').value,
-      symbol: $('tradeSymbol').value.trim().toUpperCase(), name: $('tradeName').value.trim(),
-      currency: cur, shares: Number($('tradeShares').value || 0), price: Number($('tradePrice').value || 0),
-      fee: Number($('tradeFee').value || 0), dividend: Number($('tradeDividend').value || 0),
-      fxRate: cur === 'TWD' ? 1 : (state.fxRates[cur] || state.data?.usdRate || 32.5),
-      note: $('tradeNote').value.trim()
-    }
-  });
+  await apiCall('recordInvestmentTrade', { payload: { side: $('tradeSide').value, date: $('tradeDate').value, symbol: $('tradeSymbol').value.trim().toUpperCase(), name: $('tradeName').value.trim(), currency: cur, shares: Number($('tradeShares').value || 0), price: Number($('tradePrice').value || 0), fee: Number($('tradeFee').value || 0), dividend: Number($('tradeDividend').value || 0), fxRate: cur === 'TWD' ? 1 : (state.fxRates[cur] || state.data?.usdRate || 32.5), note: $('tradeNote').value.trim() } });
   $('tradeModal').classList.add('hidden'); $('tradeForm').reset(); await loadBootstrap();
 });
 
 $('workForm').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const dateStr = $('workDate').value, note = $('workNote').value.trim();
-  const h2 = $('workJob2Hours').value, shift3 = $('workJob3Shift').value, ot3 = Number($('workJob3Ot').value || 0);
+  const dateStr = $('workDate').value, note = $('workNote').value.trim(), h2 = $('workJob2Hours').value, shift3 = $('workJob3Shift').value, ot3 = Number($('workJob3Ot').value || 0);
   const calls = [];
   if (h2 !== '') calls.push(apiCall('saveWorkEntry', { payload: { date: dateStr, job: 'JOB2', shiftOrHours: Number(h2), overtimeHours: 0, note } }));
   if (shift3 !== '' || ot3 > 0) calls.push(apiCall('saveWorkEntry', { payload: { date: dateStr, job: 'JOB3', shiftOrHours: shift3, overtimeHours: ot3, note } }));
