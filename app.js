@@ -30,6 +30,12 @@ async function apiCall(action, payload = {}) {
   return json.data;
 }
 
+function setLoginMessage(msg, isSuccess = false) {
+  const el = $('loginError');
+  el.textContent = msg;
+  el.classList.toggle('success', isSuccess);
+}
+
 function logout() {
   localStorage.removeItem(STORAGE_TOKEN_KEY);
   state.token = '';
@@ -250,10 +256,9 @@ function openWorkModal(dateStr) {
   $('workModal').classList.remove('hidden');
 }
 
-// 事件綁定
 $('loginForm').addEventListener('submit', async (e) => {
   e.preventDefault();
-  $('loginError').textContent = '';
+  setLoginMessage('');
   try {
     const data = await apiCall('login', {
       username: $('loginUser').value.trim(),
@@ -263,7 +268,30 @@ $('loginForm').addEventListener('submit', async (e) => {
     localStorage.setItem(STORAGE_TOKEN_KEY, data.token);
     await initApp();
   } catch (err) {
-    $('loginError').textContent = err.message;
+    setLoginMessage(err.message, false);
+  }
+});
+
+$('btnToggleReset').addEventListener('click', () => {
+  $('resetForm').classList.toggle('hidden');
+  setLoginMessage('');
+});
+
+$('resetForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  setLoginMessage('');
+  try {
+    const data = await apiCall('resetCredentials', {
+      resetKey: $('resetKey').value.trim(),
+      newUsername: $('resetUser').value.trim(),
+      newPassword: $('resetPass').value
+    });
+    $('resetForm').reset();
+    $('resetForm').classList.add('hidden');
+    $('loginUser').value = data.username;
+    setLoginMessage('帳密已更新，請輸入新密碼登入', true);
+  } catch (err) {
+    setLoginMessage(err.message, false);
   }
 });
 
@@ -306,6 +334,7 @@ $('txType').addEventListener('change', () => {
   $('debtSplitRow').classList.toggle('hidden', t !== 'DEBT_REPAY');
   $('normalAmtRow').classList.toggle('hidden', t === 'DEBT_REPAY');
   $('debtRow').classList.toggle('hidden', t !== 'DEBT_REPAY');
+  $('accRow').classList.toggle('hidden', t === 'PREPAID_LOG');
   $('catRow').classList.toggle('hidden', t === 'TRANSFER' || t === 'DEBT_REPAY');
   populateTxFormOptions();
 });
