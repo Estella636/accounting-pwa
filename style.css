@@ -19,7 +19,8 @@ body {
 
 .hidden { display: none !important; }
 .muted { color: var(--muted); font-size: 0.85rem; }
-.error-text { color: var(--expense); min-height: 1.2em; font-size: 0.9rem; }
+.error-text { color: var(--expense); min-height: 1.2em; font-size: 0.9rem; margin-top: 10px; }
+.error-text.success { color: var(--income); }
 
 .login-screen {
   min-height: 100dvh;
