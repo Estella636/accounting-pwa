@@ -16,7 +16,8 @@ const state = {
   data: null,
   showAllBanks: false,
   activeAssetTab: 'banks',
-  reportMode: 'CYCLE_10', // CYCLE_10 (上月11~本月10) | CALENDAR
+  reportMode: 'CYCLE_10',
+  editingTxId: null,
   fxRates: { TWD: 1, USD: 32.5, JPY: 0.21, EUR: 35.0 }
 };
 
@@ -29,29 +30,25 @@ function getDisplayAccountName(acc) {
   return DEFAULT_BANK_NAMES[id] || DEFAULT_PREPAID_NAMES[id] || acc.name || acc.Name || id;
 }
 function getDisplayJobName(jobId) { return DEFAULT_JOB_NAMES[jobId] || jobId; }
+function getInstallmentInfo(tx) {
+  const total = Math.max(1, Number(tx.InstallmentTotal || 1));
+  const current = Math.min(total, Math.max(1, Number(tx.InstallmentCurrent || 1)));
+  return { total, current, isInstallment: total > 1 };
+}
 
 function prevMonthStr(yyyyMm) {
   const [y, m] = yyyyMm.split('-').map(Number);
   const d = new Date(y, m - 2, 1);
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
 }
-
 function getReportRange() {
   if (state.reportMode === 'CALENDAR') {
     const [y, m] = state.month.split('-').map(Number);
     const lastDay = new Date(y, m, 0).getDate();
-    return {
-      label: '自然月',
-      start: `${state.month}-01`,
-      end: `${state.month}-${String(lastDay).padStart(2, '0')}`
-    };
+    return { label: '自然月', start: `${state.month}-01`, end: `${state.month}-${String(lastDay).padStart(2, '0')}` };
   }
   const prev = prevMonthStr(state.month);
-  return {
-    label: '每月 10 日結算（11～10 日）',
-    start: `${prev}-11`,
-    end: `${state.month}-10`
-  };
+  return { label: '每月 10 日結算（11～10 日）', start: `${prev}-11`, end: `${state.month}-10` };
 }
 
 async function apiCall(action, payload = {}) {
@@ -204,34 +201,120 @@ function renderTransactions() {
   $('txFilterTotal').textContent = fmtTwd(totalTwd);
 
   $('txList').innerHTML = list.map(tx => {
-    const badge = tx.Type === 'PREPAID_LOG' ? '<span class="badge">僅紀錄不扣款</span>' : '';
+    const inst = getInstallmentInfo(tx);
+    const badges = [
+      tx.Type === 'PREPAID_LOG' ? '<span class="badge">僅紀錄不扣款</span>' : '',
+      inst.isInstallment ? `<span class="badge">分期 ${inst.current}/${inst.total}</span>` : ''
+    ].join('');
     return `
       <div class="list-row">
-        <div><strong>${tx.Category || tx.Type}</strong> ${tx.SubCategory ? '· ' + tx.SubCategory : ''} ${badge}<div class="muted">${String(tx.Date).slice(0, 10)} ${tx.Tags || ''} ${tx.Note || ''}</div></div>
+        <div style="flex:1;min-width:0;">
+          <strong>${tx.Category || tx.Type}</strong> ${tx.SubCategory ? '· ' + tx.SubCategory : ''} ${badges}
+          <div class="muted">${String(tx.Date).slice(0, 10)} ${tx.Tags || ''} ${tx.Note || ''}</div>
+          <div class="tx-actions">
+            <button type="button" class="btn ghost sm" data-edit-tx="${tx.TxId}">編輯</button>
+            <button type="button" class="btn danger sm" data-del-tx="${tx.TxId}">刪除</button>
+          </div>
+        </div>
         <strong>${tx.Currency || 'TWD'} ${Number(tx.Amount || 0).toLocaleString()}</strong>
       </div>
     `;
   }).join('') || '<div class="muted">尚無符合條件的紀錄</div>';
+
+  $('txList').querySelectorAll('[data-edit-tx]').forEach(btn => btn.addEventListener('click', () => openEditTxModal(btn.dataset.editTx)));
+  $('txList').querySelectorAll('[data-del-tx]').forEach(btn => btn.addEventListener('click', () => handleDeleteTx(btn.dataset.delTx)));
+}
+
+function openEditTxModal(txId) {
+  const tx = (state.data.recentTransactions || []).find(t => t.TxId === txId);
+  if (!tx) return;
+  state.editingTxId = txId;
+  $('txModalTitle').textContent = '編輯紀錄';
+  $('txType').value = tx.Type || 'EXPENSE';
+  $('txType').dispatchEvent(new Event('change'));
+  $('txDate').value = String(tx.Date || '').slice(0, 10);
+  $('txCurrency').value = tx.Currency || 'TWD';
+  syncFxRateInput();
+  if ((tx.Currency || 'TWD') !== 'TWD' && tx.FxRate) $('txFxRate').value = tx.FxRate;
+  $('txAmount').value = Number(tx.Amount || 0);
+  $('txPrincipal').value = Number(tx.Principal || 0);
+  $('txInterest').value = Number(tx.Interest || 0);
+  $('txFromAcc').value = tx.FromAccountId || '';
+  $('txToAcc').value = tx.ToAccountId || '';
+  if (tx.Category) $('txCat').value = tx.Category;
+  $('txCat').dispatchEvent(new Event('change'));
+  if (tx.SubCategory) $('txSubCat').value = tx.SubCategory;
+  if (tx.DebtId) $('txDebt').value = tx.DebtId;
+  const inst = getInstallmentInfo(tx);
+  $('txInstTotal').value = inst.total;
+  $('txInstCurrent').value = inst.current;
+  $('txTags').value = tx.Tags || '';
+  $('txNote').value = tx.Note || '';
+  $('txModal').classList.remove('hidden');
+}
+
+async function handleDeleteTx(txId) {
+  if (!confirm('確定要刪除這筆明細嗎？此動作會從試算表移除。')) return;
+  await apiCall('deleteTransaction', { id: txId });
+  await loadBootstrap();
+}
+
+function renderCardInstallmentsSummary() {
+  const accs = state.data.accounts || [];
+  const cardIds = new Set(accs.filter(a => a.type === 'CREDIT_CARD').map(a => a.id));
+  const usdRate = Number(state.data.usdRate || 32.5);
+
+  const instTxs = (state.data.recentTransactions || []).filter(tx => {
+    const inst = getInstallmentInfo(tx);
+    return inst.isInstallment && (cardIds.has(tx.FromAccountId) || tx.Type === 'EXPENSE');
+  });
+
+  let curMonthInstallmentTwd = 0;
+  let remainingTotalTwd = 0;
+  const rowsHtml = instTxs.map(tx => {
+    const inst = getInstallmentInfo(tx);
+    const fx = tx.Currency === 'USD' ? Number(tx.FxRate || usdRate) : 1;
+    const perPeriodTwd = Number(tx.Amount || 0) * fx;
+    const remPeriods = Math.max(0, inst.total - inst.current);
+    const remTwd = perPeriodTwd * remPeriods;
+    if (String(tx.Date || '').slice(0, 7) === state.month) curMonthInstallmentTwd += perPeriodTwd;
+    remainingTotalTwd += remTwd;
+    const acc = accs.find(a => a.id === tx.FromAccountId);
+    const accLabel = acc ? getDisplayAccountName(acc) : (tx.FromAccountId || '信用卡');
+    return `
+      <div class="inst-card">
+        <div class="metric-row">
+          <strong>${tx.Note || tx.SubCategory || tx.Category || '分期消費'}</strong>
+          <strong>${fmtTwd(perPeriodTwd)} / 期</strong>
+        </div>
+        <div class="muted">${accLabel}｜第 ${inst.current}/${inst.total} 期（剩 ${remPeriods} 期，待攤還 ${fmtTwd(remTwd)}）</div>
+      </div>
+    `;
+  }).join('');
+
+  return `
+    <div class="card-head" style="margin-top:8px;"><span>信用卡分期統計</span><span class="muted">${instTxs.length} 筆分期</span></div>
+    <div class="grid-2">
+      <div class="mini-box"><small>本期分期應繳</small><strong>${fmtTwd(curMonthInstallmentTwd)}</strong></div>
+      <div class="mini-box"><small>剩餘待攤還總額</small><strong>${fmtTwd(remainingTotalTwd)}</strong></div>
+    </div>
+    ${rowsHtml || '<div class="muted">尚無分期紀錄（新增或編輯明細時可調整期數）</div>'}
+  `;
 }
 
 function renderReport() {
   const range = getReportRange();
   const isDay10 = new Date().getDate() === 10 && state.reportMode === 'CYCLE_10';
-  $('reportBanner').innerHTML = `
-    區間：<strong>${range.start} ～ ${range.end}</strong>（${range.label}）
-    ${isDay10 ? '<span class="badge done">今日 10 日結算日</span>' : ''}
-  `;
+  $('reportBanner').innerHTML = `區間：<strong>${range.start} ～ ${range.end}</strong>（${range.label}）${isDay10 ? '<span class="badge done">今日 10 日結算日</span>' : ''}`;
 
   const usdRate = Number(state.data.usdRate || 32.5);
   let inc = 0, exp = 0;
   const byCat = {};
-
   (state.data.recentTransactions || []).forEach(tx => {
     const d = String(tx.Date || '').slice(0, 10);
     if (d < range.start || d > range.end || tx.Type === 'PREPAID_LOG') return;
     const fx = tx.Currency === 'USD' ? Number(tx.FxRate || usdRate) : 1;
     const amtTwd = Number(tx.Amount || 0) * fx;
-
     if (tx.Type === 'INCOME') inc += amtTwd;
     else if (tx.Type === 'EXPENSE') {
       exp += amtTwd;
@@ -250,32 +333,19 @@ function renderReport() {
 
   const sortedCats = Object.entries(byCat).sort((a, b) => b[1] - a[1]);
   $('repTopCat').textContent = sortedCats.length ? `最高：${sortedCats[0][0]}` : '';
-
-  // 圖表（橫條佔比）
   const maxVal = sortedCats.length ? sortedCats[0][1] : 1;
   $('reportChart').innerHTML = sortedCats.length
     ? sortedCats.slice(0, 8).map(([k, v], i) => {
         const pct = exp > 0 ? Math.round((v / exp) * 100) : 0;
         const w = Math.max(4, Math.round((v / maxVal) * 100));
-        const color = CHART_COLORS[i % CHART_COLORS.length];
-        return `
-          <div class="bar-row">
-            <div class="bar-meta"><span>${k}（${pct}%）</span><strong>${fmtTwd(v)}</strong></div>
-            <div class="bar-track"><div class="bar-fill" style="width:${w}%;background:${color};"></div></div>
-          </div>
-        `;
+        return `<div class="bar-row"><div class="bar-meta"><span>${k}（${pct}%）</span><strong>${fmtTwd(v)}</strong></div><div class="bar-track"><div class="bar-fill" style="width:${w}%;background:${CHART_COLORS[i % CHART_COLORS.length]};"></div></div></div>`;
       }).join('')
     : '<div class="muted">此區間尚無支出可繪製圖表</div>';
 
-  // 單一項目篩選下拉與總額
   const curRepCat = $('repCatFilter').value;
   $('repCatFilter').innerHTML = '<option value="ALL">全部支出分類</option>' + sortedCats.map(([k]) => `<option value="${k}">${k}</option>`).join('');
   if (sortedCats.some(([k]) => k === curRepCat)) $('repCatFilter').value = curRepCat;
-
-  const filteredCats = $('repCatFilter').value === 'ALL'
-    ? sortedCats
-    : sortedCats.filter(([k]) => k === $('repCatFilter').value);
-
+  const filteredCats = $('repCatFilter').value === 'ALL' ? sortedCats : sortedCats.filter(([k]) => k === $('repCatFilter').value);
   $('reportCategories').innerHTML = filteredCats.length
     ? filteredCats.map(([k, v]) => `<div class="list-row"><span>${k}</span><strong>${fmtTwd(v)}</strong></div>`).join('')
     : '<div class="muted">此區間尚無支出</div>';
@@ -302,16 +372,9 @@ function renderAssets() {
 
   $('atab-banks').innerHTML = `
     <div class="metric-row"><span>銀行總資產</span><strong>${fmtTwd(banks.reduce((sum, b) => sum + Number(b.balance || 0), 0))}</strong></div>
-    ${banks.map(b => `
-      <div class="list-row">
-        <div><strong>${getDisplayAccountName(b)}</strong> ${b.isDeposit ? '<span class="badge">定存</span>' : ''}<div class="muted">本期 ${b.currentMonthDelta >= 0 ? '+' : ''}${Math.round(b.currentMonthDelta).toLocaleString()}</div></div>
-        <strong>${b.currency} ${Number(b.balance || 0).toLocaleString()}</strong>
-      </div>
-    `).join('')}
+    ${banks.map(b => `<div class="list-row"><div><strong>${getDisplayAccountName(b)}</strong> ${b.isDeposit ? '<span class="badge">定存</span>' : ''}<div class="muted">本期 ${b.currentMonthDelta >= 0 ? '+' : ''}${Math.round(b.currentMonthDelta).toLocaleString()}</div></div><strong>${b.currency} ${Number(b.balance || 0).toLocaleString()}</strong></div>`).join('')}
   `;
-  $('atab-cards').innerHTML = cardsAndCash.map(a => `
-    <div class="list-row"><span>${getDisplayAccountName(a)} <small class="muted">(${a.type})</small></span><strong>${a.currency} ${Number(a.balance || 0).toLocaleString()}</strong></div>
-  `).join('');
+  $('atab-cards').innerHTML = cardsAndCash.map(a => `<div class="list-row"><span>${getDisplayAccountName(a)} <small class="muted">(${a.type})</small></span><strong>${a.currency} ${Number(a.balance || 0).toLocaleString()}</strong></div>`).join('') + renderCardInstallmentsSummary();
 
   const debts = state.data.debts || [];
   const twdRem = debts.filter(d => d.Currency !== 'USD' && String(d.IsCompleted || '').toUpperCase() !== 'TRUE').reduce((sum, d) => sum + Number(d.RemainingPrincipal || 0), 0);
@@ -363,8 +426,7 @@ function switchAssetTab(tab) {
 function openDebtDetail(debtId) {
   const d = (state.data.debts || []).find(x => x.DebtId === debtId);
   if (!d) return;
-  const target = Number(d.MonthlyTarget || 0);
-  const paid = Number(d.paidCurMonth || 0);
+  const target = Number(d.MonthlyTarget || 0), paid = Number(d.paidCurMonth || 0);
   const ratePct = target > 0 ? Math.min(100, Math.round((paid / target) * 100)) : 0;
   const pays = (state.data.debtPayments || []).filter(p => p.DebtId === debtId).slice(0, 6);
   $('debtDetailTitle').textContent = `${d.Name} · 債務詳情`;
@@ -499,7 +561,16 @@ $('budgetForm').addEventListener('submit', async (e) => {
   $('budgetModal').classList.add('hidden'); await loadBootstrap(); await fetchLatestFxRates();
 });
 
-$('btnOpenTxModal').addEventListener('click', () => { $('txDate').value = new Date().toISOString().slice(0, 10); syncFxRateInput(); $('txModal').classList.remove('hidden'); });
+$('btnOpenTxModal').addEventListener('click', () => {
+  state.editingTxId = null;
+  $('txModalTitle').textContent = '新增紀錄';
+  $('txForm').reset();
+  $('txInstTotal').value = 1;
+  $('txInstCurrent').value = 1;
+  $('txDate').value = new Date().toISOString().slice(0, 10);
+  syncFxRateInput();
+  $('txModal').classList.remove('hidden');
+});
 $('btnCloseTxModal').addEventListener('click', () => $('txModal').classList.add('hidden'));
 $('btnCloseDebtModal').addEventListener('click', () => $('debtDetailModal').classList.add('hidden'));
 $('btnCloseTradeModal').addEventListener('click', () => $('tradeModal').classList.add('hidden'));
@@ -520,16 +591,21 @@ $('txCat').addEventListener('change', () => {
 $('txForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const cur = $('txCurrency').value;
-  await apiCall('addTransaction', {
-    payload: {
-      type: $('txType').value, date: $('txDate').value, currency: cur, amount: Number($('txAmount').value || 0),
-      fxRate: cur === 'TWD' ? 1 : Number($('txFxRate').value || state.fxRates[cur] || 32.5),
-      principal: Number($('txPrincipal').value || 0), interest: Number($('txInterest').value || 0),
-      fromAccountId: $('txFromAcc').value, toAccountId: $('txToAcc').value, category: $('txCat').value,
-      subCategory: $('txSubCat').value, debtId: $('txDebt').value, tags: $('txTags').value.trim(), note: $('txNote').value.trim()
-    }
-  });
-  $('txModal').classList.add('hidden'); $('txForm').reset(); $('txDate').value = new Date().toISOString().slice(0, 10); $('txCurrency').value = 'TWD'; syncFxRateInput();
+  const instTotal = Math.max(1, Number($('txInstTotal').value || 1));
+  const instCurrent = Math.min(instTotal, Math.max(1, Number($('txInstCurrent').value || 1)));
+  const payload = {
+    type: $('txType').value, date: $('txDate').value, currency: cur, amount: Number($('txAmount').value || 0),
+    fxRate: cur === 'TWD' ? 1 : Number($('txFxRate').value || state.fxRates[cur] || 32.5),
+    principal: Number($('txPrincipal').value || 0), interest: Number($('txInterest').value || 0),
+    fromAccountId: $('txFromAcc').value, toAccountId: $('txToAcc').value, category: $('txCat').value,
+    subCategory: $('txSubCat').value, debtId: $('txDebt').value,
+    installmentTotal: instTotal, installmentCurrent: instCurrent,
+    tags: $('txTags').value.trim(), note: $('txNote').value.trim()
+  };
+  if (state.editingTxId) await apiCall('updateTransaction', { id: state.editingTxId, payload });
+  else await apiCall('addTransaction', { payload });
+  state.editingTxId = null;
+  $('txModal').classList.add('hidden');
   await loadBootstrap();
 });
 
