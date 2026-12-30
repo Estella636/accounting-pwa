@@ -1,5 +1,5 @@
 // ★ 替換為你部署 GAS Web App 後取得的 /exec 網址
-const API_URL = 'https://script.google.com/macros/s/AKfycbwxgb3bAluZd7N1Mg8q4rrE-JfL3sOp7TxDyD44ccLosoQyfXekY5qXRSvMB1ILtWI8fg/exec;
+const API_URL = 'https://script.google.com/macros/s/AKfycbwxgb3bAluZd7N1Mg8q4rrE-JfL3sOp7TxDyD44ccLosoQyfXekY5qXRSvMB1ILtWI8fg/exec';
 
 const STORAGE_TOKEN_KEY = 'acct_token_v1';
 const state = {
