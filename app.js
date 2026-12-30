@@ -1,5 +1,5 @@
 // ★ 替換為你部署 GAS Web App 後取得的 /exec 網址
-const API_URL = 'https://script.google.com/macros/s/AKfycbwxgb3bAluZd7N1Mg8q4rrE-JfL3sOp7TxDyD44ccLosoQyfXekY5qXRSvMB1ILtWI8fg/exec';
+const API_URL = 'https://script.google.com/macros/s/AKfycbwxgb3bAluZd7N1Mg8q4rrE-JfL3sOp7TxDyD44ccLosoQyfxEkY5qXRSvMB1ILtWl8fg/exec';
 const STORAGE_TOKEN_KEY = 'acct_token_v1';
 
 const DEFAULT_BANK_NAMES = {
@@ -49,6 +49,18 @@ function getReportRange() {
   }
   const prev = prevMonthStr(state.month);
   return { label: '每月 10 日結算（11～10 日）', start: `${prev}-11`, end: `${state.month}-10` };
+}
+
+function addOneMonthToDateStr(dateStr) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateStr || '').trim());
+  if (!m) return new Date().toISOString().slice(0, 10);
+  const year = Number(m[1]);
+  const monthIdx = Number(m[2]) - 1;
+  const day = Number(m[3]);
+  const target = new Date(year, monthIdx + 1, 1);
+  const maxDay = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
+  const safeDay = Math.min(day, maxDay);
+  return `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, '0')}-${String(safeDay).padStart(2, '0')}`;
 }
 
 async function apiCall(action, payload = {}) {
@@ -271,23 +283,34 @@ function renderCardInstallmentsSummary() {
 
   let curMonthInstallmentTwd = 0;
   let remainingTotalTwd = 0;
+
   const rowsHtml = instTxs.map(tx => {
     const inst = getInstallmentInfo(tx);
     const fx = tx.Currency === 'USD' ? Number(tx.FxRate || usdRate) : 1;
     const perPeriodTwd = Number(tx.Amount || 0) * fx;
     const remPeriods = Math.max(0, inst.total - inst.current);
     const remTwd = perPeriodTwd * remPeriods;
+
     if (String(tx.Date || '').slice(0, 7) === state.month) curMonthInstallmentTwd += perPeriodTwd;
     remainingTotalTwd += remTwd;
+
     const acc = accs.find(a => a.id === tx.FromAccountId);
     const accLabel = acc ? getDisplayAccountName(acc) : (tx.FromAccountId || '信用卡');
+    const canAdvance = inst.current < inst.total;
+
     return `
       <div class="inst-card">
         <div class="metric-row">
           <strong>${tx.Note || tx.SubCategory || tx.Category || '分期消費'}</strong>
           <strong>${fmtTwd(perPeriodTwd)} / 期</strong>
         </div>
-        <div class="muted">${accLabel}｜第 ${inst.current}/${inst.total} 期（剩 ${remPeriods} 期，待攤還 ${fmtTwd(remTwd)}）</div>
+        <div class="inst-foot">
+          <div class="muted">${accLabel}｜第 ${inst.current}/${inst.total} 期（剩 ${remPeriods} 期，待攤還 ${fmtTwd(remTwd)}）</div>
+          ${canAdvance
+            ? `<button type="button" class="btn primary sm" data-next-inst="${tx.TxId}">產生第 ${inst.current + 1} 期</button>`
+            : `<span class="badge done">已繳清</span>`
+          }
+        </div>
       </div>
     `;
   }).join('');
@@ -300,6 +323,57 @@ function renderCardInstallmentsSummary() {
     </div>
     ${rowsHtml || '<div class="muted">尚無分期紀錄（新增或編輯明細時可調整期數）</div>'}
   `;
+}
+
+async function handleNextInstallment(txId) {
+  const txs = state.data.recentTransactions || [];
+  const tx = txs.find(t => t.TxId === txId);
+  if (!tx) return;
+
+  const inst = getInstallmentInfo(tx);
+  if (inst.current >= inst.total) return;
+
+  const nextCurrent = inst.current + 1;
+  const nextDate = addOneMonthToDateStr(tx.Date);
+  const title = tx.Note || tx.SubCategory || tx.Category || '分期消費';
+
+  const alreadyExists = txs.some(t =>
+    t.TxId !== tx.TxId &&
+    (t.Category || '') === (tx.Category || '') &&
+    (t.SubCategory || '') === (tx.SubCategory || '') &&
+    Number(t.InstallmentTotal || 1) === inst.total &&
+    Number(t.InstallmentCurrent || 1) === nextCurrent
+  );
+  if (alreadyExists && !confirm(`看起來已有「${title}」第 ${nextCurrent}/${inst.total} 期紀錄，仍要再產生一筆嗎？`)) {
+    return;
+  }
+
+  const nextNote = tx.Note
+    ? String(tx.Note).replace(/\s*\(\d+\/\d+\)\s*$/, '') + ` (${nextCurrent}/${inst.total})`
+    : `分期 (${nextCurrent}/${inst.total})`;
+
+  await apiCall('addTransaction', {
+    payload: {
+      type: tx.Type || 'EXPENSE',
+      date: nextDate,
+      currency: tx.Currency || 'TWD',
+      amount: Number(tx.Amount || 0),
+      fxRate: Number(tx.FxRate || state.data?.usdRate || 32.5),
+      principal: Number(tx.Principal || 0),
+      interest: Number(tx.Interest || 0),
+      fromAccountId: tx.FromAccountId || '',
+      toAccountId: tx.ToAccountId || '',
+      category: tx.Category || '',
+      subCategory: tx.SubCategory || '',
+      debtId: tx.DebtId || '',
+      installmentTotal: inst.total,
+      installmentCurrent: nextCurrent,
+      tags: tx.Tags || '',
+      note: nextNote
+    }
+  });
+
+  await loadBootstrap();
 }
 
 function renderReport() {
@@ -375,6 +449,11 @@ function renderAssets() {
     ${banks.map(b => `<div class="list-row"><div><strong>${getDisplayAccountName(b)}</strong> ${b.isDeposit ? '<span class="badge">定存</span>' : ''}<div class="muted">本期 ${b.currentMonthDelta >= 0 ? '+' : ''}${Math.round(b.currentMonthDelta).toLocaleString()}</div></div><strong>${b.currency} ${Number(b.balance || 0).toLocaleString()}</strong></div>`).join('')}
   `;
   $('atab-cards').innerHTML = cardsAndCash.map(a => `<div class="list-row"><span>${getDisplayAccountName(a)} <small class="muted">(${a.type})</small></span><strong>${a.currency} ${Number(a.balance || 0).toLocaleString()}</strong></div>`).join('') + renderCardInstallmentsSummary();
+  $('atab-cards').onclick = (e) => {
+    const btn = e.target.closest('[data-next-inst]');
+    if (!btn) return;
+    handleNextInstallment(btn.dataset.nextInst).catch(err => alert(err.message || '產生下一期失敗'));
+  };
 
   const debts = state.data.debts || [];
   const twdRem = debts.filter(d => d.Currency !== 'USD' && String(d.IsCompleted || '').toUpperCase() !== 'TRUE').reduce((sum, d) => sum + Number(d.RemainingPrincipal || 0), 0);
