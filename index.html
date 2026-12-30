@@ -247,15 +247,15 @@
           <label>轉出／扣款帳戶 <select id="txFromAcc"></select></label>
           <label>轉入帳戶 <select id="txToAcc"></select></label>
         </div>
+        <div id="installmentRow" class="grid-2">
+          <label>分期總期數 <input type="number" min="1" max="60" step="1" id="txInstTotal" value="1" /></label>
+          <label>目前第幾期 <input type="number" min="1" max="60" step="1" id="txInstCurrent" value="1" /></label>
+        </div>
         <div id="catRow" class="grid-2">
           <label>大分類 <select id="txCat"></select></label>
           <label>子項目 <select id="txSubCat"></select></label>
         </div>
         <label id="debtRow" class="hidden">債務對象 <select id="txDebt"></select></label>
-        <div id="installmentRow" class="grid-2">
-          <label>分期總期數 <input type="number" min="1" max="60" step="1" id="txInstTotal" value="1" /></label>
-          <label>目前第幾期 <input type="number" min="1" max="60" step="1" id="txInstCurrent" value="1" /></label>
-        </div>
         <div class="grid-2">
           <label>標籤 <input type="text" id="txTags" placeholder="#出國旅遊" /></label>
           <label>備註 <input type="text" id="txNote" placeholder="店名或說明" /></label>
