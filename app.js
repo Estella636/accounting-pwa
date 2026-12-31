@@ -1,6 +1,7 @@
 // ★ 替換為你部署 GAS Web App 後取得的 /exec 網址
 const API_URL = 'https://script.google.com/macros/s/AKfycbwxgb3bAluZd7N1Mg8q4rrE-JfL3sOp7TxDyD44ccLosoQyfXekY5qXRSvMB1ILtWI8fg/exec';
 const STORAGE_TOKEN_KEY = 'acct_token_v1';
+const CACHE_PREFIX = 'acct_bootstrap_v1_';
 
 const DEFAULT_BANK_NAMES = {
   BANK_1: '玉山銀行', BANK_2: '中國信託', BANK_3: '彰化銀行', BANK_4: '永豐大戶',
@@ -10,10 +11,15 @@ const DEFAULT_PREPAID_NAMES = { CARD_T_1: 'TPASS', CARD_T_2: 'iCASH', CARD_T_3: 
 const DEFAULT_JOB_NAMES = { JOB1: '樂聚多', JOB2: '吉豚屋', JOB3: '青花驕' };
 const CHART_COLORS = ['#1d4ed8', '#16a34a', '#ea580c', '#9333ea', '#0891b2', '#ca8a04', '#dc2626', '#64748b'];
 
+const ALL_TABS = ['home', 'tx', 'assets', 'work', 'report'];
+
 const state = {
   token: localStorage.getItem(STORAGE_TOKEN_KEY) || '',
   month: new Date().toISOString().slice(0, 7),
   data: null,
+  activeTab: 'home',
+  dirtyTabs: new Set(ALL_TABS),
+  txFormDirty: true,
   showAllBanks: false,
   activeAssetTab: 'banks',
   reportMode: 'CYCLE_10',
@@ -25,6 +31,32 @@ const $ = (id) => document.getElementById(id);
 const fmtTwd = (n) => 'NT$ ' + Math.round(Number(n || 0)).toLocaleString('zh-Hant');
 const fmtDiff = (v) => v === null || v === undefined ? '無基準' : (v >= 0 ? '+' : '') + fmtTwd(v);
 const getAllTransactions = () => (state.data?.allTransactions || state.data?.recentTransactions || []);
+
+function getCacheKey(month) {
+  return `${CACHE_PREFIX}${month}`;
+}
+function readCachedBootstrap(month) {
+  try {
+    const raw = sessionStorage.getItem(getCacheKey(month));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && parsed.data ? parsed.data : null;
+  } catch (_) {
+    return null;
+  }
+}
+function writeCachedBootstrap(month, data) {
+  try {
+    sessionStorage.setItem(getCacheKey(month), JSON.stringify({ savedAt: Date.now(), data }));
+  } catch (_) {}
+}
+function clearBootstrapCache() {
+  try {
+    Object.keys(sessionStorage)
+      .filter(k => k.startsWith(CACHE_PREFIX))
+      .forEach(k => sessionStorage.removeItem(k));
+  } catch (_) {}
+}
 
 function getDisplayAccountName(acc) {
   const id = acc.id || acc.AccountId || '';
@@ -129,7 +161,9 @@ function setLoginMessage(msg, isSuccess = false) {
 }
 function logout() {
   localStorage.removeItem(STORAGE_TOKEN_KEY);
+  clearBootstrapCache();
   state.token = '';
+  state.data = null;
   $('appShell').classList.add('hidden');
   $('loginView').classList.remove('hidden');
 }
@@ -139,23 +173,62 @@ async function initApp() {
   $('appShell').classList.remove('hidden');
   $('monthPicker').value = state.month;
   $('txDate').value = new Date().toISOString().slice(0, 10);
-  await loadBootstrap();
-  await fetchLatestFxRates();
-}
-async function loadBootstrap() {
-  state.data = await apiCall('bootstrap', { month: state.month });
-  renderAll();
+
+  const cached = readCachedBootstrap(state.month);
+  if (cached) {
+    state.data = cached;
+    markAllDirty();
+    renderActiveTab();
+  }
+
+  await loadBootstrap({ allowCachedFirst: false });
+  fetchLatestFxRates().catch(() => {});
 }
 
-function renderAll() {
-  renderHome();
-  populateTxFilters();
-  renderTransactions();
-  renderAssets();
-  renderWorkCalendar();
-  renderReport();
-  populateTxFormOptions();
-  syncFxRateInput();
+function markAllDirty() {
+  state.dirtyTabs = new Set(ALL_TABS);
+  state.txFormDirty = true;
+}
+
+async function loadBootstrap({ allowCachedFirst = true } = {}) {
+  if (allowCachedFirst) {
+    const cached = readCachedBootstrap(state.month);
+    if (cached) {
+      state.data = cached;
+      markAllDirty();
+      renderActiveTab();
+    }
+  }
+  const fresh = await apiCall('bootstrap', { month: state.month });
+  state.data = fresh;
+  writeCachedBootstrap(state.month, fresh);
+  markAllDirty();
+  renderActiveTab();
+}
+
+function renderTab(tab) {
+  if (!state.data) return;
+  if (tab === 'home') renderHome();
+  else if (tab === 'tx') {
+    populateTxFilters();
+    renderTransactions();
+  } else if (tab === 'assets') renderAssets();
+  else if (tab === 'work') renderWorkCalendar();
+  else if (tab === 'report') renderReport();
+  state.dirtyTabs.delete(tab);
+}
+
+function renderActiveTab() {
+  renderTab(state.activeTab);
+}
+
+function ensureTxFormReady() {
+  if (!state.data) return;
+  if (state.txFormDirty) {
+    populateTxFormOptions();
+    syncFxRateInput();
+    state.txFormDirty = false;
+  }
 }
 
 function renderHome() {
@@ -273,6 +346,7 @@ function renderTransactions() {
 function openEditTxModal(txId) {
   const tx = getAllTransactions().find(t => t.TxId === txId);
   if (!tx) return;
+  ensureTxFormReady();
   state.editingTxId = txId;
   $('txModalTitle').textContent = '編輯紀錄';
   $('txType').value = tx.Type || 'EXPENSE';
@@ -302,7 +376,7 @@ async function handleDeleteTx(txId, btn) {
   if (!confirm('確定要刪除這筆明細嗎？此動作會從試算表移除（若為債務還款會回滾剩餘本金）。')) return;
   await withBusy(btn, async () => {
     await apiCall('deleteTransaction', { id: txId });
-    await loadBootstrap();
+    await loadBootstrap({ allowCachedFirst: false });
   }, '刪除中...');
 }
 
@@ -413,7 +487,7 @@ async function handleNextInstallment(txId, btn) {
         }
       });
 
-      await loadBootstrap();
+      await loadBootstrap({ allowCachedFirst: false });
     }, '建立中...');
   } finally {
     isAdvancingInstallment = false;
@@ -660,18 +734,21 @@ $('resetForm').addEventListener('submit', async (e) => {
   } catch (err) { setLoginMessage(err.message, false); }
 });
 $('btnLogout').addEventListener('click', logout);
-$('monthPicker').addEventListener('change', async (e) => { state.month = e.target.value; await loadBootstrap(); });
+$('monthPicker').addEventListener('change', async (e) => {
+  state.month = e.target.value;
+  await loadBootstrap({ allowCachedFirst: true });
+});
 $('btnSnapshot').addEventListener('click', (e) => {
   withBusy(e.currentTarget, async () => {
     await apiCall('saveSnapshot', { month: state.month, snapshotType: 'MONTH_END' });
-    await loadBootstrap();
+    await loadBootstrap({ allowCachedFirst: false });
     alert('已儲存本月快照');
   }, '儲存中...').catch(err => alert(err.message || '儲存快照失敗'));
 });
 $('btnSaveDay11').addEventListener('click', (e) => {
   withBusy(e.currentTarget, async () => {
     await apiCall('saveSnapshot', { month: state.month, snapshotType: 'DAY_11' });
-    await loadBootstrap();
+    await loadBootstrap({ allowCachedFirst: false });
     alert('已儲存 11 日資產快照');
   }, '儲存中...').catch(err => alert(err.message || '儲存 11 日快照失敗'));
 });
@@ -688,10 +765,12 @@ document.querySelectorAll('#assetTabs .seg-btn').forEach(btn => btn.addEventList
 
 function switchTab(tab) {
   const titles = { home: '首頁', tx: '明細', assets: '資產與負債', work: '工時月曆試算', report: '報表' };
+  state.activeTab = tab;
   $('pageTitle').textContent = titles[tab] || '記帳';
   document.querySelectorAll('.tab-view').forEach(el => el.classList.add('hidden'));
   $('tab-' + tab).classList.remove('hidden');
   document.querySelectorAll('.nav-btn[data-tab]').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  if (state.dirtyTabs.has(tab)) renderTab(tab);
 }
 
 $('btnEditBudget').addEventListener('click', () => { $('cfgIncomeTarget').value = state.data.home.incomeTargetTwd; $('cfgExpenseBudget').value = state.data.home.expenseBudgetTwd; $('cfgUsdRate').value = state.data.usdRate || 32.5; $('budgetModal').classList.remove('hidden'); });
@@ -702,12 +781,15 @@ $('budgetForm').addEventListener('submit', async (e) => {
   try {
     await withBusy(btn, async () => {
       await apiCall('updateBudget', { payload: { incomeTargetTwd: Number($('cfgIncomeTarget').value || 0), expenseBudgetTwd: Number($('cfgExpenseBudget').value || 0), usdRate: Number($('cfgUsdRate').value || 32.5) } });
-      $('budgetModal').classList.add('hidden'); await loadBootstrap(); await fetchLatestFxRates();
+      $('budgetModal').classList.add('hidden');
+      await loadBootstrap({ allowCachedFirst: false });
+      fetchLatestFxRates().catch(() => {});
     }, '儲存中...');
   } catch (err) { alert(err.message || '儲存設定失敗'); }
 });
 
 $('btnOpenTxModal').addEventListener('click', () => {
+  ensureTxFormReady();
   state.editingTxId = null;
   $('txModalTitle').textContent = '新增紀錄';
   $('txForm').reset();
@@ -766,7 +848,7 @@ $('txForm').addEventListener('submit', async (e) => {
       else await apiCall('addTransaction', { payload });
       state.editingTxId = null;
       $('txModal').classList.add('hidden');
-      await loadBootstrap();
+      await loadBootstrap({ allowCachedFirst: false });
     }, '儲存中...');
   } catch (err) { alert(err.message || '儲存紀錄失敗'); }
 });
@@ -778,7 +860,8 @@ $('debtTargetForm').addEventListener('submit', async (e) => {
     await withBusy(btn, async () => {
       const debtId = $('debtEditId').value, orig = (state.data.debts || []).find(d => d.DebtId === debtId) || {};
       await apiCall('upsertDebt', { payload: { DebtId: debtId, Name: $('debtEditName').value.trim(), Direction: orig.Direction || 'OWE_THEM', Currency: orig.Currency || 'TWD', InitialPrincipal: Number($('debtEditInitial').value || 0), RemainingPrincipal: Number($('debtEditRemaining').value || 0), MonthlyTarget: Number($('debtEditTarget').value || 0), Note: orig.Note || '' } });
-      $('debtDetailModal').classList.add('hidden'); await loadBootstrap();
+      $('debtDetailModal').classList.add('hidden');
+      await loadBootstrap({ allowCachedFirst: false });
     }, '儲存中...');
   } catch (err) { alert(err.message || '更新債務失敗'); }
 });
@@ -787,7 +870,9 @@ $('btnCompleteDebt').addEventListener('click', async (e) => {
   if (!debtId || !confirm('確定將此債務標記為已完結並歸零？')) return;
   try {
     await withBusy(e.currentTarget, async () => {
-      await apiCall('completeDebt', { debtId }); $('debtDetailModal').classList.add('hidden'); await loadBootstrap();
+      await apiCall('completeDebt', { debtId });
+      $('debtDetailModal').classList.add('hidden');
+      await loadBootstrap({ allowCachedFirst: false });
     }, '處理中...');
   } catch (err) { alert(err.message || '完結債務失敗'); }
 });
@@ -799,7 +884,8 @@ $('tradeForm').addEventListener('submit', async (e) => {
     await withBusy(btn, async () => {
       const cur = $('tradeCurrency').value;
       await apiCall('recordInvestmentTrade', { payload: { side: $('tradeSide').value, date: $('tradeDate').value, symbol: $('tradeSymbol').value.trim().toUpperCase(), name: $('tradeName').value.trim(), currency: cur, shares: Number($('tradeShares').value || 0), price: Number($('tradePrice').value || 0), fee: Number($('tradeFee').value || 0), dividend: Number($('tradeDividend').value || 0), fxRate: cur === 'TWD' ? 1 : (state.fxRates[cur] || state.data?.usdRate || 32.5), note: $('tradeNote').value.trim() } });
-      $('tradeModal').classList.add('hidden'); $('tradeForm').reset(); await loadBootstrap();
+      $('tradeModal').classList.add('hidden'); $('tradeForm').reset();
+      await loadBootstrap({ allowCachedFirst: false });
     }, '送出中...');
   } catch (err) { alert(err.message || '送出買賣紀錄失敗'); }
 });
@@ -814,7 +900,8 @@ $('workForm').addEventListener('submit', async (e) => {
       if (h2 !== '') calls.push(apiCall('saveWorkEntry', { payload: { date: dateStr, job: 'JOB2', shiftOrHours: Number(h2), overtimeHours: 0, note } }));
       if (shift3 !== '' || ot3 > 0) calls.push(apiCall('saveWorkEntry', { payload: { date: dateStr, job: 'JOB3', shiftOrHours: shift3, overtimeHours: ot3, note } }));
       if (calls.length) await Promise.all(calls);
-      $('workModal').classList.add('hidden'); await loadBootstrap();
+      $('workModal').classList.add('hidden');
+      await loadBootstrap({ allowCachedFirst: false });
     }, '儲存中...');
   } catch (err) { alert(err.message || '儲存工時失敗'); }
 });
