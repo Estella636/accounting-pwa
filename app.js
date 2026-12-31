@@ -24,6 +24,7 @@ const state = {
 const $ = (id) => document.getElementById(id);
 const fmtTwd = (n) => 'NT$ ' + Math.round(Number(n || 0)).toLocaleString('zh-Hant');
 const fmtDiff = (v) => v === null || v === undefined ? '無基準' : (v >= 0 ? '+' : '') + fmtTwd(v);
+const getAllTransactions = () => (state.data?.allTransactions || state.data?.recentTransactions || []);
 
 function getDisplayAccountName(acc) {
   const id = acc.id || acc.AccountId || '';
@@ -61,6 +62,22 @@ function addOneMonthToDateStr(dateStr) {
   const maxDay = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
   const safeDay = Math.min(day, maxDay);
   return `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, '0')}-${String(safeDay).padStart(2, '0')}`;
+}
+
+async function withBusy(btn, fn, busyText = '處理中...') {
+  if (!btn) return fn();
+  if (btn.dataset.busy === '1') return;
+  const origText = btn.textContent;
+  btn.dataset.busy = '1';
+  btn.disabled = true;
+  btn.textContent = busyText;
+  try {
+    return await fn();
+  } finally {
+    btn.dataset.busy = '0';
+    btn.disabled = false;
+    btn.textContent = origText;
+  }
 }
 
 async function apiCall(action, payload = {}) {
@@ -178,7 +195,7 @@ function renderHome() {
 
   const usdRate = Number(state.data.usdRate || 32.5);
   const byCat = {};
-  (state.data.recentTransactions || []).forEach(tx => {
+  getAllTransactions().forEach(tx => {
     if (String(tx.Date || '').slice(0, 7) !== state.month || tx.Type === 'PREPAID_LOG') return;
     const fx = tx.Currency === 'TWD' ? 1 : Number(tx.FxRate || (tx.Currency === 'USD' ? usdRate : 1));
     if (tx.Type === 'EXPENSE') {
@@ -195,7 +212,7 @@ function renderHome() {
 }
 
 function populateTxFilters() {
-  const txs = state.data.recentTransactions || [];
+  const txs = getAllTransactions();
   const cats = Array.from(new Set(txs.map(t => t.Category).filter(Boolean)));
   const curCat = $('txFilterCat').value;
   $('txFilterCat').innerHTML = '<option value="ALL">全部分類</option>' + cats.map(c => `<option value="${c}">${c}</option>`).join('');
@@ -209,7 +226,7 @@ function renderTransactions() {
   const fCur = $('txFilterCurrency').value;
   const usdRate = Number(state.data.usdRate || 32.5);
 
-  const list = (state.data.recentTransactions || []).filter(tx => {
+  const list = getAllTransactions().filter(tx => {
     if (fType !== 'ALL' && tx.Type !== fType) return false;
     if (fCat !== 'ALL' && (tx.Category || '') !== fCat) return false;
     if (fCur !== 'ALL' && (tx.Currency || 'TWD') !== fCur) return false;
@@ -248,11 +265,13 @@ function renderTransactions() {
   }).join('') || '<div class="muted">尚無符合條件的紀錄</div>';
 
   $('txList').querySelectorAll('[data-edit-tx]').forEach(btn => btn.addEventListener('click', () => openEditTxModal(btn.dataset.editTx)));
-  $('txList').querySelectorAll('[data-del-tx]').forEach(btn => btn.addEventListener('click', () => handleDeleteTx(btn.dataset.delTx)));
+  $('txList').querySelectorAll('[data-del-tx]').forEach(btn => btn.addEventListener('click', (e) => {
+    handleDeleteTx(btn.dataset.delTx, e.currentTarget).catch(err => alert(err.message || '刪除失敗'));
+  }));
 }
 
 function openEditTxModal(txId) {
-  const tx = (state.data.recentTransactions || []).find(t => t.TxId === txId);
+  const tx = getAllTransactions().find(t => t.TxId === txId);
   if (!tx) return;
   state.editingTxId = txId;
   $('txModalTitle').textContent = '編輯紀錄';
@@ -279,10 +298,12 @@ function openEditTxModal(txId) {
   $('txModal').classList.remove('hidden');
 }
 
-async function handleDeleteTx(txId) {
+async function handleDeleteTx(txId, btn) {
   if (!confirm('確定要刪除這筆明細嗎？此動作會從試算表移除（若為債務還款會回滾剩餘本金）。')) return;
-  await apiCall('deleteTransaction', { id: txId });
-  await loadBootstrap();
+  await withBusy(btn, async () => {
+    await apiCall('deleteTransaction', { id: txId });
+    await loadBootstrap();
+  }, '刪除中...');
 }
 
 function renderCardInstallmentsSummary() {
@@ -290,7 +311,7 @@ function renderCardInstallmentsSummary() {
   const cardIds = new Set(accs.filter(a => a.type === 'CREDIT_CARD').map(a => a.id));
   const usdRate = Number(state.data.usdRate || 32.5);
 
-  const instTxs = (state.data.recentTransactions || []).filter(tx => {
+  const instTxs = getAllTransactions().filter(tx => {
     const inst = getInstallmentInfo(tx);
     return inst.isInstallment && (cardIds.has(tx.FromAccountId) || tx.Type === 'EXPENSE');
   });
@@ -340,58 +361,60 @@ function renderCardInstallmentsSummary() {
 }
 
 let isAdvancingInstallment = false;
-async function handleNextInstallment(txId) {
+async function handleNextInstallment(txId, btn) {
   if (isAdvancingInstallment) return;
   isAdvancingInstallment = true;
   try {
-    const txs = state.data.recentTransactions || [];
-    const tx = txs.find(t => t.TxId === txId);
-    if (!tx) return;
+    await withBusy(btn, async () => {
+      const txs = getAllTransactions();
+      const tx = txs.find(t => t.TxId === txId);
+      if (!tx) return;
 
-    const inst = getInstallmentInfo(tx);
-    if (inst.current >= inst.total) return;
+      const inst = getInstallmentInfo(tx);
+      if (inst.current >= inst.total) return;
 
-    const nextCurrent = inst.current + 1;
-    const nextDate = addOneMonthToDateStr(tx.Date);
-    const title = tx.Note || tx.SubCategory || tx.Category || '分期消費';
+      const nextCurrent = inst.current + 1;
+      const nextDate = addOneMonthToDateStr(tx.Date);
+      const title = tx.Note || tx.SubCategory || tx.Category || '分期消費';
 
-    const alreadyExists = txs.some(t =>
-      t.TxId !== tx.TxId &&
-      (t.Category || '') === (tx.Category || '') &&
-      (t.SubCategory || '') === (tx.SubCategory || '') &&
-      Number(t.InstallmentTotal || 1) === inst.total &&
-      Number(t.InstallmentCurrent || 1) === nextCurrent
-    );
-    if (alreadyExists && !confirm(`看起來已有「${title}」第 ${nextCurrent}/${inst.total} 期紀錄，仍要再產生一筆嗎？`)) {
-      return;
-    }
-
-    const nextNote = tx.Note
-      ? String(tx.Note).replace(/\s*\(\d+\/\d+\)\s*$/, '') + ` (${nextCurrent}/${inst.total})`
-      : `分期 (${nextCurrent}/${inst.total})`;
-
-    await apiCall('addTransaction', {
-      payload: {
-        type: tx.Type || 'EXPENSE',
-        date: nextDate,
-        currency: tx.Currency || 'TWD',
-        amount: Number(tx.Amount || 0),
-        fxRate: Number(tx.FxRate || state.data?.usdRate || 32.5),
-        principal: Number(tx.Principal || 0),
-        interest: Number(tx.Interest || 0),
-        fromAccountId: tx.FromAccountId || '',
-        toAccountId: tx.ToAccountId || '',
-        category: tx.Category || '',
-        subCategory: tx.SubCategory || '',
-        debtId: tx.DebtId || '',
-        installmentTotal: inst.total,
-        installmentCurrent: nextCurrent,
-        tags: tx.Tags || '',
-        note: nextNote
+      const alreadyExists = txs.some(t =>
+        t.TxId !== tx.TxId &&
+        (t.Category || '') === (tx.Category || '') &&
+        (t.SubCategory || '') === (tx.SubCategory || '') &&
+        Number(t.InstallmentTotal || 1) === inst.total &&
+        Number(t.InstallmentCurrent || 1) === nextCurrent
+      );
+      if (alreadyExists && !confirm(`看起來已有「${title}」第 ${nextCurrent}/${inst.total} 期紀錄，仍要再產生一筆嗎？`)) {
+        return;
       }
-    });
 
-    await loadBootstrap();
+      const nextNote = tx.Note
+        ? String(tx.Note).replace(/\s*\(\d+\/\d+\)\s*$/, '') + ` (${nextCurrent}/${inst.total})`
+        : `分期 (${nextCurrent}/${inst.total})`;
+
+      await apiCall('addTransaction', {
+        payload: {
+          type: tx.Type || 'EXPENSE',
+          date: nextDate,
+          currency: tx.Currency || 'TWD',
+          amount: Number(tx.Amount || 0),
+          fxRate: Number(tx.FxRate || state.data?.usdRate || 32.5),
+          principal: Number(tx.Principal || 0),
+          interest: Number(tx.Interest || 0),
+          fromAccountId: tx.FromAccountId || '',
+          toAccountId: tx.ToAccountId || '',
+          category: tx.Category || '',
+          subCategory: tx.SubCategory || '',
+          debtId: tx.DebtId || '',
+          installmentTotal: inst.total,
+          installmentCurrent: nextCurrent,
+          tags: tx.Tags || '',
+          note: nextNote
+        }
+      });
+
+      await loadBootstrap();
+    }, '建立中...');
   } finally {
     isAdvancingInstallment = false;
   }
@@ -405,7 +428,7 @@ function renderReport() {
   const usdRate = Number(state.data.usdRate || 32.5);
   let inc = 0, exp = 0;
   const byCat = {};
-  (state.data.recentTransactions || []).forEach(tx => {
+  getAllTransactions().forEach(tx => {
     const d = String(tx.Date || '').slice(0, 10);
     if (d < range.start || d > range.end || tx.Type === 'PREPAID_LOG') return;
     const fx = tx.Currency === 'TWD' ? 1 : Number(tx.FxRate || (tx.Currency === 'USD' ? usdRate : 1));
@@ -473,7 +496,7 @@ function renderAssets() {
   $('atab-cards').onclick = (e) => {
     const btn = e.target.closest('[data-next-inst]');
     if (!btn) return;
-    handleNextInstallment(btn.dataset.nextInst).catch(err => alert(err.message || '產生下一期失敗'));
+    handleNextInstallment(btn.dataset.nextInst, btn).catch(err => alert(err.message || '產生下一期失敗'));
   };
 
   const debts = state.data.debts || [];
@@ -616,24 +639,42 @@ function openWorkModal(dateStr) {
 // 事件綁定
 $('loginForm').addEventListener('submit', async (e) => {
   e.preventDefault(); setLoginMessage('');
+  const btn = e.currentTarget.querySelector('button[type="submit"]');
   try {
-    const data = await apiCall('login', { username: $('loginUser').value.trim(), password: $('loginPass').value });
-    state.token = data.token; localStorage.setItem(STORAGE_TOKEN_KEY, data.token); await initApp();
+    await withBusy(btn, async () => {
+      const data = await apiCall('login', { username: $('loginUser').value.trim(), password: $('loginPass').value });
+      state.token = data.token; localStorage.setItem(STORAGE_TOKEN_KEY, data.token); await initApp();
+    }, '登入中...');
   } catch (err) { setLoginMessage(err.message, false); }
 });
 $('btnToggleReset').addEventListener('click', () => { $('resetForm').classList.toggle('hidden'); setLoginMessage(''); });
 $('resetForm').addEventListener('submit', async (e) => {
   e.preventDefault(); setLoginMessage('');
+  const btn = e.currentTarget.querySelector('button[type="submit"]');
   try {
-    const data = await apiCall('resetCredentials', { resetKey: $('resetKey').value.trim(), newUsername: $('resetUser').value.trim(), newPassword: $('resetPass').value });
-    $('resetForm').reset(); $('resetForm').classList.add('hidden'); $('loginUser').value = data.username;
-    setLoginMessage('帳密已更新，請輸入新密碼登入', true);
+    await withBusy(btn, async () => {
+      const data = await apiCall('resetCredentials', { resetKey: $('resetKey').value.trim(), newUsername: $('resetUser').value.trim(), newPassword: $('resetPass').value });
+      $('resetForm').reset(); $('resetForm').classList.add('hidden'); $('loginUser').value = data.username;
+      setLoginMessage('帳密已更新，請輸入新密碼登入', true);
+    }, '更新中...');
   } catch (err) { setLoginMessage(err.message, false); }
 });
 $('btnLogout').addEventListener('click', logout);
 $('monthPicker').addEventListener('change', async (e) => { state.month = e.target.value; await loadBootstrap(); });
-$('btnSnapshot').addEventListener('click', async () => { await apiCall('saveSnapshot', { month: state.month, snapshotType: 'MONTH_END' }); await loadBootstrap(); alert('已儲存本月快照'); });
-$('btnSaveDay11').addEventListener('click', async () => { await apiCall('saveSnapshot', { month: state.month, snapshotType: 'DAY_11' }); await loadBootstrap(); alert('已儲存 11 日資產快照'); });
+$('btnSnapshot').addEventListener('click', (e) => {
+  withBusy(e.currentTarget, async () => {
+    await apiCall('saveSnapshot', { month: state.month, snapshotType: 'MONTH_END' });
+    await loadBootstrap();
+    alert('已儲存本月快照');
+  }, '儲存中...').catch(err => alert(err.message || '儲存快照失敗'));
+});
+$('btnSaveDay11').addEventListener('click', (e) => {
+  withBusy(e.currentTarget, async () => {
+    await apiCall('saveSnapshot', { month: state.month, snapshotType: 'DAY_11' });
+    await loadBootstrap();
+    alert('已儲存 11 日資產快照');
+  }, '儲存中...').catch(err => alert(err.message || '儲存 11 日快照失敗'));
+});
 $('btnToggleBanks').addEventListener('click', () => { state.showAllBanks = !state.showAllBanks; $('btnToggleBanks').textContent = state.showAllBanks ? '收合' : '展開全部'; renderHome(); });
 $('btnGoCalendar').addEventListener('click', () => switchTab('work'));
 
@@ -657,8 +698,13 @@ $('btnEditBudget').addEventListener('click', () => { $('cfgIncomeTarget').value 
 $('btnCloseBudgetModal').addEventListener('click', () => $('budgetModal').classList.add('hidden'));
 $('budgetForm').addEventListener('submit', async (e) => {
   e.preventDefault();
-  await apiCall('updateBudget', { payload: { incomeTargetTwd: Number($('cfgIncomeTarget').value || 0), expenseBudgetTwd: Number($('cfgExpenseBudget').value || 0), usdRate: Number($('cfgUsdRate').value || 32.5) } });
-  $('budgetModal').classList.add('hidden'); await loadBootstrap(); await fetchLatestFxRates();
+  const btn = e.currentTarget.querySelector('button[type="submit"]');
+  try {
+    await withBusy(btn, async () => {
+      await apiCall('updateBudget', { payload: { incomeTargetTwd: Number($('cfgIncomeTarget').value || 0), expenseBudgetTwd: Number($('cfgExpenseBudget').value || 0), usdRate: Number($('cfgUsdRate').value || 32.5) } });
+      $('budgetModal').classList.add('hidden'); await loadBootstrap(); await fetchLatestFxRates();
+    }, '儲存中...');
+  } catch (err) { alert(err.message || '儲存設定失敗'); }
 });
 
 $('btnOpenTxModal').addEventListener('click', () => {
@@ -690,63 +736,87 @@ $('txCat').addEventListener('change', () => {
 });
 $('txForm').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const txType = $('txType').value;
-  const cur = $('txCurrency').value;
-  const instTotal = Math.max(1, Number($('txInstTotal').value || 1));
-  const instCurrent = Math.min(instTotal, Math.max(1, Number($('txInstCurrent').value || 1)));
-  const hideCat = txType === 'TRANSFER' || txType === 'DEBT_REPAY';
-  const payload = {
-    type: txType,
-    date: $('txDate').value,
-    currency: cur,
-    amount: Number($('txAmount').value || 0),
-    fxRate: cur === 'TWD' ? 1 : Number($('txFxRate').value || state.fxRates[cur] || 32.5),
-    principal: Number($('txPrincipal').value || 0),
-    interest: Number($('txInterest').value || 0),
-    fromAccountId: txType === 'PREPAID_LOG' ? '' : $('txFromAcc').value,
-    toAccountId: txType === 'PREPAID_LOG' ? '' : $('txToAcc').value,
-    category: hideCat ? '' : $('txCat').value,
-    subCategory: hideCat ? '' : $('txSubCat').value,
-    debtId: txType === 'DEBT_REPAY' ? $('txDebt').value : '',
-    installmentTotal: instTotal,
-    installmentCurrent: instCurrent,
-    tags: $('txTags').value.trim(),
-    note: $('txNote').value.trim()
-  };
-  if (state.editingTxId) await apiCall('updateTransaction', { id: state.editingTxId, payload });
-  else await apiCall('addTransaction', { payload });
-  state.editingTxId = null;
-  $('txModal').classList.add('hidden');
-  await loadBootstrap();
+  const btn = e.currentTarget.querySelector('button[type="submit"]');
+  try {
+    await withBusy(btn, async () => {
+      const txType = $('txType').value;
+      const cur = $('txCurrency').value;
+      const instTotal = Math.max(1, Number($('txInstTotal').value || 1));
+      const instCurrent = Math.min(instTotal, Math.max(1, Number($('txInstCurrent').value || 1)));
+      const hideCat = txType === 'TRANSFER' || txType === 'DEBT_REPAY';
+      const payload = {
+        type: txType,
+        date: $('txDate').value,
+        currency: cur,
+        amount: Number($('txAmount').value || 0),
+        fxRate: cur === 'TWD' ? 1 : Number($('txFxRate').value || state.fxRates[cur] || 32.5),
+        principal: Number($('txPrincipal').value || 0),
+        interest: Number($('txInterest').value || 0),
+        fromAccountId: txType === 'PREPAID_LOG' ? '' : $('txFromAcc').value,
+        toAccountId: txType === 'PREPAID_LOG' ? '' : $('txToAcc').value,
+        category: hideCat ? '' : $('txCat').value,
+        subCategory: hideCat ? '' : $('txSubCat').value,
+        debtId: txType === 'DEBT_REPAY' ? $('txDebt').value : '',
+        installmentTotal: instTotal,
+        installmentCurrent: instCurrent,
+        tags: $('txTags').value.trim(),
+        note: $('txNote').value.trim()
+      };
+      if (state.editingTxId) await apiCall('updateTransaction', { id: state.editingTxId, payload });
+      else await apiCall('addTransaction', { payload });
+      state.editingTxId = null;
+      $('txModal').classList.add('hidden');
+      await loadBootstrap();
+    }, '儲存中...');
+  } catch (err) { alert(err.message || '儲存紀錄失敗'); }
 });
 
 $('debtTargetForm').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const debtId = $('debtEditId').value, orig = (state.data.debts || []).find(d => d.DebtId === debtId) || {};
-  await apiCall('upsertDebt', { payload: { DebtId: debtId, Name: $('debtEditName').value.trim(), Direction: orig.Direction || 'OWE_THEM', Currency: orig.Currency || 'TWD', InitialPrincipal: Number($('debtEditInitial').value || 0), RemainingPrincipal: Number($('debtEditRemaining').value || 0), MonthlyTarget: Number($('debtEditTarget').value || 0), Note: orig.Note || '' } });
-  $('debtDetailModal').classList.add('hidden'); await loadBootstrap();
+  const btn = e.currentTarget.querySelector('button[type="submit"]');
+  try {
+    await withBusy(btn, async () => {
+      const debtId = $('debtEditId').value, orig = (state.data.debts || []).find(d => d.DebtId === debtId) || {};
+      await apiCall('upsertDebt', { payload: { DebtId: debtId, Name: $('debtEditName').value.trim(), Direction: orig.Direction || 'OWE_THEM', Currency: orig.Currency || 'TWD', InitialPrincipal: Number($('debtEditInitial').value || 0), RemainingPrincipal: Number($('debtEditRemaining').value || 0), MonthlyTarget: Number($('debtEditTarget').value || 0), Note: orig.Note || '' } });
+      $('debtDetailModal').classList.add('hidden'); await loadBootstrap();
+    }, '儲存中...');
+  } catch (err) { alert(err.message || '更新債務失敗'); }
 });
-$('btnCompleteDebt').addEventListener('click', async () => {
+$('btnCompleteDebt').addEventListener('click', async (e) => {
   const debtId = $('debtEditId').value;
   if (!debtId || !confirm('確定將此債務標記為已完結並歸零？')) return;
-  await apiCall('completeDebt', { debtId }); $('debtDetailModal').classList.add('hidden'); await loadBootstrap();
+  try {
+    await withBusy(e.currentTarget, async () => {
+      await apiCall('completeDebt', { debtId }); $('debtDetailModal').classList.add('hidden'); await loadBootstrap();
+    }, '處理中...');
+  } catch (err) { alert(err.message || '完結債務失敗'); }
 });
 
 $('tradeForm').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const cur = $('tradeCurrency').value;
-  await apiCall('recordInvestmentTrade', { payload: { side: $('tradeSide').value, date: $('tradeDate').value, symbol: $('tradeSymbol').value.trim().toUpperCase(), name: $('tradeName').value.trim(), currency: cur, shares: Number($('tradeShares').value || 0), price: Number($('tradePrice').value || 0), fee: Number($('tradeFee').value || 0), dividend: Number($('tradeDividend').value || 0), fxRate: cur === 'TWD' ? 1 : (state.fxRates[cur] || state.data?.usdRate || 32.5), note: $('tradeNote').value.trim() } });
-  $('tradeModal').classList.add('hidden'); $('tradeForm').reset(); await loadBootstrap();
+  const btn = e.currentTarget.querySelector('button[type="submit"]');
+  try {
+    await withBusy(btn, async () => {
+      const cur = $('tradeCurrency').value;
+      await apiCall('recordInvestmentTrade', { payload: { side: $('tradeSide').value, date: $('tradeDate').value, symbol: $('tradeSymbol').value.trim().toUpperCase(), name: $('tradeName').value.trim(), currency: cur, shares: Number($('tradeShares').value || 0), price: Number($('tradePrice').value || 0), fee: Number($('tradeFee').value || 0), dividend: Number($('tradeDividend').value || 0), fxRate: cur === 'TWD' ? 1 : (state.fxRates[cur] || state.data?.usdRate || 32.5), note: $('tradeNote').value.trim() } });
+      $('tradeModal').classList.add('hidden'); $('tradeForm').reset(); await loadBootstrap();
+    }, '送出中...');
+  } catch (err) { alert(err.message || '送出買賣紀錄失敗'); }
 });
 
 $('workForm').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const dateStr = $('workDate').value, note = $('workNote').value.trim(), h2 = $('workJob2Hours').value, shift3 = $('workJob3Shift').value, ot3 = Number($('workJob3Ot').value || 0);
-  const calls = [];
-  if (h2 !== '') calls.push(apiCall('saveWorkEntry', { payload: { date: dateStr, job: 'JOB2', shiftOrHours: Number(h2), overtimeHours: 0, note } }));
-  if (shift3 !== '' || ot3 > 0) calls.push(apiCall('saveWorkEntry', { payload: { date: dateStr, job: 'JOB3', shiftOrHours: shift3, overtimeHours: ot3, note } }));
-  if (calls.length) await Promise.all(calls);
-  $('workModal').classList.add('hidden'); await loadBootstrap();
+  const btn = e.currentTarget.querySelector('button[type="submit"]');
+  try {
+    await withBusy(btn, async () => {
+      const dateStr = $('workDate').value, note = $('workNote').value.trim(), h2 = $('workJob2Hours').value, shift3 = $('workJob3Shift').value, ot3 = Number($('workJob3Ot').value || 0);
+      const calls = [];
+      if (h2 !== '') calls.push(apiCall('saveWorkEntry', { payload: { date: dateStr, job: 'JOB2', shiftOrHours: Number(h2), overtimeHours: 0, note } }));
+      if (shift3 !== '' || ot3 > 0) calls.push(apiCall('saveWorkEntry', { payload: { date: dateStr, job: 'JOB3', shiftOrHours: shift3, overtimeHours: ot3, note } }));
+      if (calls.length) await Promise.all(calls);
+      $('workModal').classList.add('hidden'); await loadBootstrap();
+    }, '儲存中...');
+  } catch (err) { alert(err.message || '儲存工時失敗'); }
 });
 
 if (state.token) initApp().catch(() => logout());
